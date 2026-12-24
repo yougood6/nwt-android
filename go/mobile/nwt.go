@@ -33,7 +33,7 @@ import (
 	"goim/internal/neiwangtong"
 )
 
-const Version = "1.6.4"
+const Version = "1.6.5"
 
 type startConfig struct {
 	ID               string        `json:"id"`

@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.UUID;
 
 final class Store {
-    private static final int MAX_MESSAGES = 600;
+    private static final int MAX_MESSAGES = 200;
     private static Store instance;
     private final Context context;
     private final SharedPreferences prefs;
@@ -756,7 +756,8 @@ final class Store {
     synchronized List<JSONObject> getMessages(String peerId) {
         JSONArray array = readMessages(peerId);
         List<JSONObject> result = new ArrayList<>();
-        for (int i = 0; i < array.length(); i++) {
+        int start = Math.max(0, array.length() - MAX_MESSAGES);
+        for (int i = start; i < array.length(); i++) {
             JSONObject message = array.optJSONObject(i);
             if (message != null) {
                 result.add(copy(message));

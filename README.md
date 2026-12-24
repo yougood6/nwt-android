@@ -10,7 +10,11 @@
 - 单聊文字、图片、普通文件发送与接收，显示送达/已读/文件进度
 - 联系人头像拉取与展示，消息两侧显示发送者头像
 - 联系人按「单位 → 部门 → 子部门 → 联系人」树形分组，支持折叠展开
+- 联系人资料（单位、部门、签名、头像等）变更实时更新；清空字段和移除头像会同步覆盖旧缓存
+- 支持一键清理离线用户并清理对应头像缓存（保留本机聊天记录）
 - 原生群聊：接受群邀请、同步成员，支持群文字、群图片、群文件收发
+- 群资料推送实时同步（群名、成员变更），单聊和群聊收到新消息自动滚动到底部
+- 每个单聊/群聊会话最多保留并展示最近 200 条消息
 - 图片全屏查看与缩放，收到图片自动保存到相册 `Pictures/Nwt`
 - 文件自动导出到公共目录 `Download/Nwt`，支持调用系统应用打开
 - 底部三栏导航：聊天列表（新消息优先）、联系人、群聊
@@ -29,10 +33,10 @@
 推荐从 GitHub Releases 下载最新 APK，或本地构建后安装：
 
 ```powershell
-adb install -r android\dist\NwtAndroid-1.6.2.apk
+adb install -r android\dist\NwtAndroid-1.6.5.apk
 ```
 
-- 当前版本：`1.6.2`（`versionCode 9`）
+- 当前版本：`1.6.5`（`versionCode 12`）
 - `minSdk 24`（Android 7.0+），`targetSdk 35`
 - ABI：`arm64-v8a`、`armeabi-v7a`、`x86_64`
 - 首次启动填写昵称；手机和电脑需连接同一局域网，并在电脑上打开内网通
@@ -85,7 +89,7 @@ adb install -r android\dist\NwtAndroid-1.6.2.apk
 ├── go/                         Go 协议层
 │   ├── mobile/nwt.go           gomobile 导出封装
 │   ├── internal/neiwangtong/   内网通原生协议实现（源自 GoIM，Apache-2.0）
-│   └── cmd/                    联调工具（nwtprobe / nwtgroupcheck）
+│   └── cmd/                    联调工具（nwtprobe / nwtgroupcheck / nwtprofilecheck）
 ├── docs/screenshots/           README 截图
 ├── scripts/build-go.ps1        构建 AAR 并提取 Java 绑定
 ├── scripts/build-android.ps1   构建、打包并签名 APK
@@ -161,9 +165,9 @@ android\dist\NwtAndroid-<versionName>.apk
 - 群聊文字、群图片、群文件双向收发及文件哈希校验
 - 联系人部门树折叠/展开、底部导航、新消息置顶、未读角标
 - 局域网离线更新：`1.6.0 (versionCode 7)` → `1.6.1 (versionCode 8)` 发现、下载、系统安装器升级成功
-- 最新本地构建：`NwtAndroid-1.6.2.apk`
+- 最新本地构建：`NwtAndroid-1.6.5.apk`
   - 大小：36,002,752 字节
-  - SHA-256：`9C07D62625391626D42A1FB5478BA066C3A895D1E60508F9286DA55EB9FA6615`
+  - SHA-256：`C66E947DDAB93206044A8798AFB42E82214118C9A860F0114CDC733DC0CFA962`
 
 ## 许可证与声明
 
