@@ -1,0 +1,15 @@
+NwtAndroid
+Copyright 2026 NwtAndroid contributors
+
+This project includes protocol code derived from GoIM
+(https://github.com/Ezreal-byte/GoIM), licensed under the Apache License 2.0.
+The adapted protocol implementation is located under go/internal/neiwangtong,
+and a copy of the Apache License 2.0 is included at go/internal/neiwangtong/LICENSE.
+
+Third-party Go module dependencies are listed in go/go.mod and go/go.sum and
+remain under their respective licenses.
+
+The name "内网通", its trademarks, and the extracted application icon belong to
+their respective rights holders. This is an unofficial, non-commercial
+compatibility project and is not affiliated with or endorsed by the original
+software vendor.

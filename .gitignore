@@ -1,0 +1,28 @@
+# Local proprietary binaries and reverse-engineering workspace
+_ref/
+_tools/
+_extracted/
+*.exe
+gomobile.log
+
+# Signing keys and secrets
+android/keys/
+*.keystore
+*.jks
+keystore.properties
+
+# Generated Go mobile bindings and Android build outputs
+android/libs/*.aar
+android/libs/*.jar
+android/build*/
+android/dist/
+*.idsig
+*.apk
+
+# IDE / OS
+.idea/
+.gradle/
+local.properties
+*.iml
+.DS_Store
+Thumbs.db

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_sheet"
+    android:orientation="vertical"
+    android:paddingLeft="20dp"
+    android:paddingTop="10dp"
+    android:paddingRight="20dp"
+    android:paddingBottom="24dp">
+
+    <View
+        android:layout_width="40dp"
+        android:layout_height="4dp"
+        android:layout_gravity="center_horizontal"
+        android:background="@drawable/bg_sheet_handle" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:fontFamily="sans-serif-medium"
+        android:text="手动添加设备"
+        android:textColor="@color/text_primary"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="输入电脑端的局域网 IP，直接向它发起内网通握手"
+        android:textColor="@color/text_secondary"
+        android:textSize="13sp" />
+
+    <TextView
+        style="@style/FieldLabel"
+        android:text="设备地址" />
+
+    <EditText
+        android:id="@+id/editTarget"
+        style="@style/FieldInput"
+        android:hint="例如 10.168.1.233"
+        android:inputType="textUri" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="默认发现端口为 9011，也可以写成 IP:端口"
+        android:textColor="@color/text_hint"
+        android:textSize="12sp" />
+
+    <Button
+        android:id="@+id/btnConnect"
+        style="@style/SheetPrimaryButton"
+        android:text="连接设备" />
+
+    <TextView
+        android:id="@+id/btnCancelAdd"
+        style="@style/SheetCancelButton"
+        android:text="取消" />
+</LinearLayout>
