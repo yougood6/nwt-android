@@ -81,3 +81,23 @@ func TestGroupInviteAndQueryWireCodecs(t *testing.T) {
 		t.Fatalf("ParseGroupQueryReply(OK) = %+v, err=%v", parsedOK, err)
 	}
 }
+
+func TestParseGroupInfoUpdateCarriesGroupRename(t *testing.T) {
+	const (
+		groupID = "44444444444444444444444444444444"
+		ownerID = "11111111111111111111111111111111"
+	)
+	raw := []byte(`<X_QGROUP_PUSH_INFO docver="1"><INFO><QGROUP_ID>` + groupID +
+		`</QGROUP_ID><QGROUP_NAME>改名后的群聊</QGROUP_NAME><QGROUP_MASTER>` + ownerID +
+		`</QGROUP_MASTER><QGROUP_INTR>简介</QGROUP_INTR><QGROUP_ANN>公告</QGROUP_ANN>` +
+		`<QGROUP_INFO_VER>7</GROUP_INFO_VER><QGROUP_USER_VER>8</QGROUP_USER_VER>` +
+		`<QGROUP_ALLOW_OTHER_ADD>1</QGROUP_ALLOW_OTHER_ADD><QGROUP_PHOTO_MD5></QGROUP_PHOTO_MD5></INFO></X_QGROUP_PUSH_INFO>`)
+	info, ok := ParseGroupInfoUpdate(raw, ownerID)
+	if !ok || info.ID != groupID || info.OwnerID != ownerID || info.Name != "改名后的群聊" ||
+		info.InfoVersion != 7 || info.MembersVersion != 8 {
+		t.Fatalf("ParseGroupInfoUpdate = %+v, ok=%t", info, ok)
+	}
+	if _, ok := ParseGroupInfoUpdate(raw, "22222222222222222222222222222222"); ok {
+		t.Fatal("accepted group info from a non-owner")
+	}
+}

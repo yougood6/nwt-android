@@ -14,6 +14,9 @@ func main() {
 	name := flag.String("name", "AndroidProbe", "nickname")
 	target := flag.String("target", "10.168.1.211:9011", "discovery target")
 	sendText := flag.String("text", "", "optional direct text to send after discovery")
+	burst := flag.Int("burst", 0, "optional number of extra direct texts")
+	lateText := flag.String("late", "", "optional direct text sent after a delay")
+	lateDelay := flag.Duration("late-delay", 12*time.Second, "delay before sending late text")
 	sendImage := flag.String("image", "", "optional image path to send after discovery")
 	sendFile := flag.String("file", "", "optional file path to send after discovery")
 	flag.Parse()
@@ -63,7 +66,22 @@ func main() {
 		if p.ID != "" {
 			id, err := mobile.SendText(p.ID, *sendText)
 			fmt.Println("SEND:", id, err)
-			drain(3 * time.Second)
+			for i := 0; i < *burst; i++ {
+				extraID, extraErr := mobile.SendText(p.ID,
+					fmt.Sprintf("单聊滚动测试消息 %02d", i+1))
+				fmt.Println("SEND EXTRA:", extraID, extraErr)
+				time.Sleep(40 * time.Millisecond)
+			}
+			if *lateText != "" {
+				go func() {
+					time.Sleep(*lateDelay)
+					lateID, lateErr := mobile.SendText(p.ID, *lateText)
+					fmt.Println("SEND LATE:", lateID, lateErr)
+				}()
+				drain(*lateDelay + 3*time.Second)
+			} else {
+				drain(3 * time.Second)
+			}
 		}
 	}
 	if *sendImage != "" && peerJSON != "" {

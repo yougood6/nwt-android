@@ -121,6 +121,21 @@ func (info GroupInviteInfo) toWire() groupInfoWire {
 	}
 }
 
+func ParseGroupInfoUpdate(data []byte, peerID string) (GroupInviteInfo, bool) {
+	var wire struct {
+		Info groupInfoWire `xml:"INFO"`
+	}
+	data = bytes.ReplaceAll(data, []byte("</GROUP_INFO_VER>"), []byte("</QGROUP_INFO_VER>"))
+	if err := decodeNativeXML(data, "X_QGROUP_PUSH_INFO", &wire); err != nil {
+		return GroupInviteInfo{}, false
+	}
+	info, err := wire.Info.toInviteInfo()
+	if err != nil || !strings.EqualFold(info.OwnerID, peerID) {
+		return GroupInviteInfo{}, false
+	}
+	return info, true
+}
+
 func FormatGroupInvite(info GroupInviteInfo) ([]byte, error) {
 	if _, err := info.toWire().toInviteInfo(); err != nil {
 		return nil, err

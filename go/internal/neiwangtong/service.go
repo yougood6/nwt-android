@@ -40,6 +40,7 @@ type Callbacks struct {
 	GroupQuery       func(peerID string, kind uint32, groupID string)
 	GroupQueryReply  func(peerID string, reply GroupQueryReply)
 	GroupRoster      func(peerID string, roster GroupRoster)
+	GroupInfo        func(peerID string, info GroupInviteInfo)
 	GroupPhoto       func(peerID, groupID, photoMD5 string, version uint64)
 	// GroupAvatar returns the current PNG only for a member of a group that
 	// the local owner is announcing with this exact digest.
@@ -908,6 +909,11 @@ func (s *Service) onENetCommand(remote netip.AddrPort, kind uint32, plain []byte
 			s.cfg.Callbacks.GroupRoster(id, roster)
 		}
 	case CmdGroupInfo:
+		if s.cfg.Callbacks.GroupInfo != nil {
+			if info, ok := ParseGroupInfoUpdate(plain, id); ok {
+				s.cfg.Callbacks.GroupInfo(id, info)
+			}
+		}
 		if s.cfg.Callbacks.GroupPhoto != nil {
 			if info, ok := parseGroupPhoto(plain, id); ok {
 				s.cfg.Callbacks.GroupPhoto(id, info.ID, *info.PhotoMD5, info.InfoVersion)

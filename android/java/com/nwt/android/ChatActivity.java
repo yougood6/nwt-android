@@ -75,7 +75,11 @@ public class ChatActivity extends Activity {
             if (error != null && !error.isEmpty()) {
                 Toast.makeText(ChatActivity.this, error, Toast.LENGTH_LONG).show();
             }
-            reload(false);
+            String eventType = intent.getStringExtra("type");
+            String eventPeer = intent.getStringExtra("peerID");
+            boolean incomingMessage = "message".equals(eventType)
+                    && (TextUtils.isEmpty(eventPeer) || peerID.equals(eventPeer));
+            reload(incomingMessage);
         }
     };
 
@@ -195,7 +199,17 @@ public class ChatActivity extends Activity {
         adapter.notifyDataSetChanged();
         updateHeader();
         if (scrollToBottom && !messages.isEmpty()) {
-            list.post(() -> list.setSelection(adapter.getCount() - 1));
+            list.post(() -> {
+                if (isFinishing()) {
+                    return;
+                }
+                list.setSelection(adapter.getCount() - 1);
+                list.postDelayed(() -> {
+                    if (!isFinishing() && adapter.getCount() > 0) {
+                        list.setSelection(adapter.getCount() - 1);
+                    }
+                }, 80L);
+            });
         }
     }
 

@@ -24,6 +24,9 @@ func main() {
 	text := flag.String("text", "群聊协议测试：来自群主", "group text to send")
 	imagePath := flag.String("image", "", "optional inline group image to send")
 	filePath := flag.String("file", "", "optional group file to send")
+	rename := flag.String("rename", "", "optional new group name pushed as group info")
+	burst := flag.Int("burst", 0, "optional number of extra group messages")
+	lateText := flag.String("late", "", "optional group text sent after 14 seconds")
 	waitSeconds := flag.Int("wait", 45, "seconds to stay connected")
 	flag.Parse()
 
@@ -88,6 +91,38 @@ func main() {
 			err = service.SendGroupFile(peer, groupID, 88005, hex.EncodeToString(fileMsgID[:]),
 				ref, 88006, 88007, *filePath)
 			fmt.Println("SEND GROUP FILE:", err)
+		}
+		for i := 0; i < *burst; i++ {
+			var extraID [16]byte
+			_, _ = rand.Read(extraID[:])
+			err = service.SendGroupText(peer, groupID, uint64(88100+i), hex.EncodeToString(extraID[:]),
+				fmt.Sprintf("群聊滚动测试消息 %02d", i+1))
+			if err != nil {
+				fmt.Println("SEND GROUP BURST ERROR:", err)
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		if *rename != "" {
+			roster := neiwangtong.GroupRoster{
+				ID: groupID, Name: *rename, OwnerID: selfID,
+				InfoVersion: 2, MembersVersion: 1,
+				Members: []neiwangtong.GroupMember{
+					{ID: selfID, Name: *name},
+					{ID: peer, Name: memberName},
+				},
+			}
+			err = service.SendGroupPhoto(peer, roster)
+			fmt.Println("SEND GROUP RENAME:", err)
+		}
+		if *lateText != "" {
+			go func() {
+				time.Sleep(14 * time.Second)
+				var lateID [16]byte
+				_, _ = rand.Read(lateID[:])
+				err := service.SendGroupText(peer, groupID, 88999, hex.EncodeToString(lateID[:]), *lateText)
+				fmt.Println("SEND GROUP LATE TEXT:", err)
+			}()
 		}
 	}
 

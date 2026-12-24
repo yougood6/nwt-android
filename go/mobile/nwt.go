@@ -33,7 +33,7 @@ import (
 	"goim/internal/neiwangtong"
 )
 
-const Version = "1.6.2"
+const Version = "1.6.4"
 
 type startConfig struct {
 	ID               string        `json:"id"`
@@ -563,6 +563,12 @@ func Start(configJSON string) error {
 					members = append(members, groupMember{ID: member.ID, Name: member.Name})
 				}
 				saveGroupRecord(roster.ID, roster.Name, roster.OwnerID, members, true)
+			},
+			GroupInfo: func(peerID string, info neiwangtong.GroupInviteInfo) {
+				if !strings.EqualFold(info.OwnerID, peerID) {
+					return
+				}
+				saveGroupRecord(info.ID, info.Name, info.OwnerID, nil, false)
 			},
 			GroupDeparture: func(peerID, groupID string, kind uint32) {
 				if kind == neiwangtong.CmdGroupDismiss || kind == neiwangtong.CmdGroupKick {
