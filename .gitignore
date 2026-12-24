@@ -21,6 +21,7 @@ android/dist/
 
 # IDE / OS
 .idea/
+.openidea/
 .gradle/
 local.properties
 *.iml
