@@ -174,10 +174,6 @@ final class Store {
             while (keys.hasNext()) {
                 String key = keys.next();
                 Object value = peer.opt(key);
-                if (value instanceof String && ((String) value).isEmpty() && old != null
-                        && !(old.opt(key) instanceof String && ((String) old.opt(key)).isEmpty())) {
-                    continue;
-                }
                 merged.put(key, value);
             }
             merged.put("unread", unread);
@@ -198,6 +194,73 @@ final class Store {
         JSONObject map = peerMap();
         map.remove(id);
         savePeerMap(map);
+    }
+
+    void markAllPeersOffline() {
+        JSONObject map = peerMap();
+        Iterator<String> keys = map.keys();
+        boolean changed = false;
+        while (keys.hasNext()) {
+            JSONObject peer = map.optJSONObject(keys.next());
+            if (peer == null) {
+                continue;
+            }
+            try {
+                if (peer.optBoolean("online", false)) {
+                    peer.put("online", false);
+                    changed = true;
+                }
+            } catch (JSONException ignored) {
+            }
+        }
+        if (changed) {
+            savePeerMap(map);
+        }
+    }
+
+    int countOfflinePeers() {
+        JSONObject map = peerMap();
+        Iterator<String> keys = map.keys();
+        int count = 0;
+        while (keys.hasNext()) {
+            JSONObject peer = map.optJSONObject(keys.next());
+            if (peer != null && !peer.optBoolean("online", false)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    int removeOfflinePeers() {
+        JSONObject map = peerMap();
+        List<String> remove = new ArrayList<>();
+        Iterator<String> keys = map.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            JSONObject peer = map.optJSONObject(key);
+            if (peer != null && !peer.optBoolean("online", false)) {
+                remove.add(key);
+                String avatarPath = peer.optString("avatarPath", "");
+                if (!avatarPath.isEmpty()) {
+                    try {
+                        File avatar = new File(avatarPath);
+                        String root = context.getFilesDir().getCanonicalPath() + File.separator;
+                        if (avatar.getCanonicalPath().startsWith(root)) {
+                            //noinspection ResultOfMethodCallIgnored
+                            avatar.delete();
+                        }
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        }
+        for (String key : remove) {
+            map.remove(key);
+        }
+        if (!remove.isEmpty()) {
+            savePeerMap(map);
+        }
+        return remove.size();
     }
 
     void incrementUnread(String peerId) {

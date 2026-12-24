@@ -196,6 +196,7 @@ public class NwtService extends Service {
         try {
             JSONObject config = store.buildStartConfig(profile,
                     downloadDir.getAbsolutePath(), imageDir.getAbsolutePath());
+            store.markAllPeersOffline();
             Mobile.start(config.toString());
             running = true;
             lastError = "";
@@ -962,6 +963,15 @@ public class NwtService extends Service {
         try {
             String base64 = Mobile.avatar(peerID);
             if (TextUtils.isEmpty(base64)) {
+                File dir = new File(getFilesDir(), "avatars");
+                String safe = peerID.replaceAll("[^a-zA-Z0-9_-]", "_");
+                File dest = new File(dir, safe + ".png");
+                if (dest.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dest.delete();
+                }
+                store.setPeerAvatar(peerID, "");
+                broadcastEvent("peer", peerID, null, null);
                 return;
             }
             byte[] data = Base64.decode(base64, Base64.DEFAULT);
@@ -979,9 +989,16 @@ public class NwtService extends Service {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(data);
             }
-            if (tmp.renameTo(dest) || dest.exists()) {
+            if (dest.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                dest.delete();
+            }
+            if (tmp.renameTo(dest)) {
                 store.setPeerAvatar(peerID, dest.getAbsolutePath());
                 broadcastEvent("peer", peerID, null, null);
+            } else {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
             }
         } catch (Throwable t) {
             Log.w(TAG, "avatar save", t);

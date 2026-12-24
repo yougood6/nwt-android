@@ -46,7 +46,7 @@ final class ImageLoader {
             view.setImageDrawable(null);
             return;
         }
-        final String key = path + "#" + targetPx;
+        final String key = cacheKey(path, targetPx);
         view.setTag(key);
         Bitmap cached = CACHE.get(key);
         if (cached != null) {
@@ -80,7 +80,7 @@ final class ImageLoader {
             setFrameSize(frame, defaultWidthPx, defaultHeightPx);
             return;
         }
-        final String key = path + "#" + targetPx;
+        final String key = cacheKey(path, targetPx);
         view.setTag(key);
         Bitmap cached = CACHE.get(key);
         if (cached != null) {
@@ -116,6 +116,11 @@ final class ImageLoader {
             params.height = height;
             frame.setLayoutParams(params);
         }
+    }
+
+    private static String cacheKey(String path, int targetPx) {
+        java.io.File file = new java.io.File(path);
+        return path + "#" + targetPx + "#" + file.lastModified() + "#" + file.length();
     }
 
     private static void applyFrameSize(View frame, Bitmap bitmap, int maxWidth, int maxHeight) {

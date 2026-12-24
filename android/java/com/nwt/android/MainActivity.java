@@ -74,6 +74,7 @@ public class MainActivity extends Activity {
     private TextView meAvatar;
     private TextView updateBanner;
     private TextView peerCount;
+    private TextView clearOfflineButton;
     private TextView sectionTitle;
     private TextView emptyTitle;
     private TextView emptySubtitle;
@@ -113,6 +114,8 @@ public class MainActivity extends Activity {
         updateBanner = findViewById(R.id.updateBanner);
         updateBanner.setOnClickListener(v -> onUpdateBannerClicked());
         peerCount = findViewById(R.id.peerCount);
+        clearOfflineButton = findViewById(R.id.btnClearOffline);
+        clearOfflineButton.setOnClickListener(v -> confirmClearOfflinePeers());
         sectionTitle = findViewById(R.id.sectionTitle);
         emptyTitle = findViewById(R.id.emptyTitle);
         emptySubtitle = findViewById(R.id.emptySubtitle);
@@ -263,6 +266,13 @@ public class MainActivity extends Activity {
         for (JSONObject item : chatItems) {
             totalUnread += Math.max(0, item.optInt("unread", 0));
         }
+        int offline = contactItems.size() - online;
+        if (currentTab == TAB_CONTACTS && offline > 0) {
+            clearOfflineButton.setText("清理离线(" + offline + ")");
+            clearOfflineButton.setVisibility(View.VISIBLE);
+        } else {
+            clearOfflineButton.setVisibility(View.GONE);
+        }
         if (totalUnread > 0) {
             tabChatsBadge.setVisibility(View.VISIBLE);
             tabChatsBadge.setText(totalUnread > 99 ? "99+" : String.valueOf(totalUnread));
@@ -306,6 +316,26 @@ public class MainActivity extends Activity {
             intent.putExtra("groupID", peer.optString("id", ""));
         }
         startActivity(intent);
+    }
+
+    private void confirmClearOfflinePeers() {
+        final int offline = store.countOfflinePeers();
+        if (offline <= 0) {
+            Toast.makeText(this, "当前没有离线用户", Toast.LENGTH_SHORT).show();
+            reloadPeers();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("清理离线用户")
+                .setMessage("将从本机联系人列表移除 " + offline
+                        + " 个离线用户，并清理其头像缓存。\n\n不会删除本机聊天记录；对方下次上线时会重新出现在联系人列表。")
+                .setPositiveButton("清理", (dialog, which) -> {
+                    int removed = store.removeOfflinePeers();
+                    reloadPeers();
+                    Toast.makeText(MainActivity.this, "已清理 " + removed + " 个离线用户", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void showGroupInfo(JSONObject group) {

@@ -279,6 +279,23 @@
                 android:text="0 个会话"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnClearOffline"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:background="@drawable/bg_empty_pill"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingLeft="10dp"
+                android:paddingTop="5dp"
+                android:paddingRight="10dp"
+                android:paddingBottom="5dp"
+                android:text="清理离线"
+                android:textColor="@color/primary"
+                android:textSize="12sp"
+                android:visibility="gone" />
         </LinearLayout>
 
         <FrameLayout
