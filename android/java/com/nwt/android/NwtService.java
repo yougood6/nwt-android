@@ -1,5 +1,6 @@
 package com.nwt.android;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -7,10 +8,17 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.media.MediaScannerConnection;
 import android.net.wifi.WifiManager;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.IBinder;
+import android.provider.MediaStore;
 import android.text.TextUtils;
 import android.util.Base64;
 import android.util.Log;
@@ -21,8 +29,10 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,13 +53,24 @@ public class NwtService extends Service {
     public static final String ACTION_NUDGE = "com.nwt.android.NUDGE";
     public static final String ACTION_REFRESH = "com.nwt.android.REFRESH";
     public static final String ACTION_CHECK_UPDATE = "com.nwt.android.CHECK_UPDATE";
+    public static final String ACTION_KICK_SWEEP = "com.nwt.android.KICK_SWEEP";
 
     private static final String CH_SERVICE = "nwt_service";
     private static final String CH_MESSAGES = "nwt_messages";
     private static final String CH_UPDATE = "nwt_update";
     private static final int SERVICE_NOTIFICATION_ID = 1001;
+    // A fetch that ended up with no image payload (peer has no avatar, or the
+    // avatar is not served) would otherwise be retried by every single
+    // presence update that LAN discovery produces.
+    private static final long AVATAR_RETRY_MS = 5 * 60 * 1000L;
+    private final Object prefCommitLock = new Object();
 
-    public static volatile String visiblePeerId = null;
+    public static final Set<String> visiblePeerIds =
+            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    // Text as well as blob/image receipts are written to the per-chat files by
+    // the event thread while sender threads write receiving state; serialize
+    // read-modify-write cycles on the same chat file.
+    private final Object messageFileLock = new Object();
     public static volatile boolean running = false;
     public static volatile String lastError = "";
     public static volatile int onlineCount = 0;
@@ -60,8 +81,10 @@ public class NwtService extends Service {
     private volatile boolean polling = false;
     private WifiManager.MulticastLock multicastLock;
     private WifiManager.WifiLock wifiLock;
+    private android.os.PowerManager.WakeLock keepAliveWakeLock;
     private final Set<String> avatarRequested =
             Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private final Map<String, Long> avatarRetryAfter = new ConcurrentHashMap<>();
     private final Set<String> updateProbedHosts =
             Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
 
@@ -77,6 +100,29 @@ public class NwtService extends Service {
             broadcastEvent("updateAvailable", null, null, null);
             notifyUpdateAvailable(candidate);
         });
+        registerConnectivityCallback();
+    }
+
+    private void registerConnectivityCallback() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null || Build.VERSION.SDK_INT < 24) {
+                return;
+            }
+            cm.registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(android.net.Network network) {
+                    // Wi-Fi came back after sleep/flight mode: check connections now.
+                    try {
+                        Mobile.kickLinkSweep();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "connectivity callback", t);
+        }
     }
 
     @Override
@@ -88,6 +134,10 @@ public class NwtService extends Service {
         }
         if (ACTION_START.equals(action)) {
             ensureStarted();
+            try {
+                Mobile.kickLinkSweep();
+            } catch (Throwable ignored) {
+            }
             return START_STICKY;
         }
         if (ACTION_UPDATE_PROFILE.equals(action)) {
@@ -108,6 +158,7 @@ public class NwtService extends Service {
             }
             try {
                 Mobile.setBroadcastEnabled(true);
+                Mobile.kickLinkSweep();
                 updateProbedHosts.clear();
                 checkKnownUpdateHosts(false);
                 broadcastEvent("refreshed", null, null, null);
@@ -140,6 +191,11 @@ public class NwtService extends Service {
             }
         } else if (ACTION_NUDGE.equals(action)) {
             handleNudge(intent);
+        } else if (ACTION_KICK_SWEEP.equals(action)) {
+            try {
+                Mobile.kickLinkSweep();
+            } catch (Throwable ignored) {
+            }
         }
         return START_STICKY;
     }
@@ -226,6 +282,15 @@ public class NwtService extends Service {
             wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "nwt-android-wifi");
             wifiLock.setReferenceCounted(false);
             wifiLock.acquire();
+            // Keeping the CPU awake lets the Go heartbeat/keepalive loop run
+            // while the screen is off; without it Doze/App Standby suspends
+            // the process and peers time the phone out as offline.
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                keepAliveWakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "nwt-android-keepalive");
+                keepAliveWakeLock.setReferenceCounted(false);
+                keepAliveWakeLock.acquire();
+            }
         } catch (Throwable t) {
             Log.w(TAG, "wifi lock", t);
         }
@@ -241,6 +306,12 @@ public class NwtService extends Service {
         try {
             if (wifiLock != null && wifiLock.isHeld()) {
                 wifiLock.release();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (keepAliveWakeLock != null && keepAliveWakeLock.isHeld()) {
+                keepAliveWakeLock.release();
             }
         } catch (Throwable ignored) {
         }
@@ -326,7 +397,9 @@ public class NwtService extends Service {
                 patch.put("imagePath", path);
                 patch.put("imageMime", mime);
                 patch.put("fileSize", ev.optLong("size", 0));
-                store.updateByPacketPart(peerID, packetID, index, patch);
+                synchronized (messageFileLock) {
+                    store.updateByPacketPart(peerID, packetID, index, patch);
+                }
                 broadcastEvent("messageUpdated", peerID, null, null);
                 saveImageToGalleryAsync(peerID, packetID, "", index, path, mime);
                 break;
@@ -338,12 +411,17 @@ public class NwtService extends Service {
                 JSONObject patch = new JSONObject();
                 patch.put("status", "failed");
                 patch.put("error", ev.optString("error", "图片接收失败"));
-                store.updateByPacketPart(peerID, packetID, index, patch);
+                synchronized (messageFileLock) {
+                    store.updateByPacketPart(peerID, packetID, index, patch);
+                }
                 broadcastEvent("messageUpdated", peerID, null, null);
                 break;
             }
             case "avatar":
                 saveIncomingAvatar(ev.optString("peerID"));
+                break;
+            case "avatarCleared":
+                clearAvatar(ev.optString("peerID"));
                 break;
             case "group": {
                 store.upsertGroup(ev);
@@ -373,7 +451,9 @@ public class NwtService extends Service {
                 patch.put("imagePath", path);
                 patch.put("imageMime", mime);
                 patch.put("fileSize", ev.optLong("size", 0));
-                store.updateByPacketPartFrom(conversationID, packetID, senderPeerID, index, patch);
+                synchronized (messageFileLock) {
+                    store.updateByPacketPartFrom(conversationID, packetID, senderPeerID, index, patch);
+                }
                 broadcastEvent("messageUpdated", conversationID, null, null);
                 saveImageToGalleryAsync(conversationID, packetID, senderPeerID, index, path, mime);
                 break;
@@ -387,7 +467,9 @@ public class NwtService extends Service {
                 JSONObject patch = new JSONObject();
                 patch.put("status", "failed");
                 patch.put("error", ev.optString("error", "群图片接收失败"));
-                store.updateByPacketPartFrom(conversationID, packetID, senderPeerID, index, patch);
+                synchronized (messageFileLock) {
+                    store.updateByPacketPartFrom(conversationID, packetID, senderPeerID, index, patch);
+                }
                 broadcastEvent("messageUpdated", conversationID, null, null);
                 break;
             }
@@ -402,15 +484,9 @@ public class NwtService extends Service {
                 patch.put("progressTotal", ev.optLong("total", 0));
                 boolean complete = ev.optBoolean("complete", false);
                 String error = ev.optString("error", "");
-                if (complete) {
-                    if (!error.isEmpty()) {
-                        patch.put("status", "error");
-                        patch.put("error", error);
-                    } else {
-                        patch.put("status", "finalizing");
-                    }
-                } else {
-                    patch.put("status", "receiving");
+                patch.put("status", complete ? (error.isEmpty() ? "finalizing" : "error") : "receiving");
+                if (!error.isEmpty()) {
+                    patch.put("error", error);
                 }
                 store.updateByPacketPartFrom(conversationID, packetID, senderPeerID, index, patch);
                 broadcastEvent("messageUpdated", conversationID, null, null);
@@ -425,7 +501,9 @@ public class NwtService extends Service {
                 long packetID = ev.optLong("packetID", 0);
                 JSONObject patch = new JSONObject();
                 patch.put("status", "delivered");
-                store.updateByPacketId(peerID, packetID, patch);
+                synchronized (messageFileLock) {
+                    store.updateByPacketId(peerID, packetID, patch);
+                }
                 broadcastEvent("messageUpdated", peerID, null, null);
                 break;
             }
@@ -434,7 +512,9 @@ public class NwtService extends Service {
                 long packetID = ev.optLong("packetID", 0);
                 JSONObject patch = new JSONObject();
                 patch.put("status", "read");
-                store.updateByPacketId(peerID, packetID, patch);
+                synchronized (messageFileLock) {
+                    store.updateByPacketId(peerID, packetID, patch);
+                }
                 broadcastEvent("messageUpdated", peerID, null, null);
                 break;
             }
@@ -460,17 +540,13 @@ public class NwtService extends Service {
                 patch.put("progressTotal", ev.optLong("total", 0));
                 boolean complete = ev.optBoolean("complete", false);
                 String error = ev.optString("error", "");
-                if (complete) {
-                    if (!error.isEmpty()) {
-                        patch.put("status", "error");
-                        patch.put("error", error);
-                    } else {
-                        patch.put("status", "finalizing");
-                    }
-                } else {
-                    patch.put("status", "receiving");
+                patch.put("status", complete ? (error.isEmpty() ? "finalizing" : "error") : "receiving");
+                if (!error.isEmpty()) {
+                    patch.put("error", error);
                 }
-                store.updateByTaskId(peerID, taskID, patch);
+                synchronized (messageFileLock) {
+                    store.updateByTaskId(peerID, taskID, patch);
+                }
                 broadcastEvent("messageUpdated", peerID, null, null);
                 break;
             }
@@ -484,7 +560,9 @@ public class NwtService extends Service {
                 JSONObject patch = new JSONObject();
                 patch.put("status", "error");
                 patch.put("error", "对方取消了文件发送");
-                store.updateByTaskId(peerID, taskID, patch);
+                synchronized (messageFileLock) {
+                    store.updateByTaskId(peerID, taskID, patch);
+                }
                 broadcastEvent("messageUpdated", peerID, null, null);
                 break;
             }
@@ -566,38 +644,19 @@ public class NwtService extends Service {
         final String peerID = ev.optString("peerID");
         final long taskID = ev.optLong("taskID", 0);
         final String originalPath = ev.optString("path", "");
-        final String name = ev.optString("name", "文件");
+        final String name = ev.optString("name", "");
         final long size = ev.optLong("size", 0);
         new Thread(() -> {
-            String publicUri = "";
-            String exportedPath = originalPath;
-            String location = originalPath;
-            String exportError = "";
-            try {
-                File source = new File(originalPath);
-                FileExporter.Result result = FileExporter.exportToDownloads(this, source, name);
-                publicUri = result.uri == null ? "" : result.uri;
-                exportedPath = result.path == null ? originalPath : result.path;
-                location = result.location == null ? originalPath : result.location;
-            } catch (Throwable t) {
-                exportError = String.valueOf(t.getMessage());
-                Log.w(TAG, "file export", t);
-            }
+            ExportedFile exported = exportReceivedFile(this, originalPath, name,
+                    peerName(peerID), "file export");
             try {
                 JSONObject patch = new JSONObject();
                 patch.put("status", "done");
-                patch.put("filePath", originalPath);
-                patch.put("exportedPath", exportedPath);
-                patch.put("publicUri", publicUri);
-                patch.put("savedLocation", location);
-                patch.put("fileSize", size);
-                patch.put("progressDone", size);
-                patch.put("progressTotal", size);
-                if (!TextUtils.isEmpty(exportError)) {
-                    patch.put("exportError", exportError);
+                exported.applyTo(patch, originalPath, size);
+                synchronized (messageFileLock) {
+                    store.updateByTaskId(peerID, taskID, patch);
                 }
-                store.updateByTaskId(peerID, taskID, patch);
-                notifyFileDone(peerID, name, TextUtils.isEmpty(publicUri) ? exportedPath : publicUri);
+                notifyFileDone(peerID, exported.fileName, exported.openTarget(originalPath));
                 broadcastEvent("messageUpdated", peerID, null, null);
             } catch (JSONException ignored) {
             }
@@ -611,42 +670,231 @@ public class NwtService extends Service {
         final long packetID = ev.optLong("packetID", 0);
         final int index = ev.optInt("index", 0);
         final String originalPath = ev.optString("path", "");
-        final String name = ev.optString("name", "文件");
+        final String name = ev.optString("name", "");
         final long size = ev.optLong("size", 0);
         new Thread(() -> {
-            String publicUri = "";
-            String exportedPath = originalPath;
-            String location = originalPath;
-            String exportError = "";
-            try {
-                File source = new File(originalPath);
-                FileExporter.Result result = FileExporter.exportToDownloads(this, source, name);
-                publicUri = result.uri == null ? "" : result.uri;
-                exportedPath = result.path == null ? originalPath : result.path;
-                location = result.location == null ? originalPath : result.location;
-            } catch (Throwable t) {
-                exportError = String.valueOf(t.getMessage());
-                Log.w(TAG, "group file export", t);
-            }
+            ExportedFile exported = exportReceivedFile(this, originalPath, name,
+                    conversationName(conversationID), "group file export");
             try {
                 JSONObject patch = new JSONObject();
                 patch.put("status", "done");
-                patch.put("filePath", originalPath);
-                patch.put("exportedPath", exportedPath);
-                patch.put("publicUri", publicUri);
-                patch.put("savedLocation", location);
-                patch.put("fileSize", size);
-                patch.put("progressDone", size);
-                patch.put("progressTotal", size);
-                if (!TextUtils.isEmpty(exportError)) {
-                    patch.put("exportError", exportError);
+                exported.applyTo(patch, originalPath, size);
+                synchronized (messageFileLock) {
+                    store.updateByPacketPartFrom(conversationID, packetID, senderPeerID, index, patch);
                 }
-                store.updateByPacketPartFrom(conversationID, packetID, senderPeerID, index, patch);
-                notifyFileDone(conversationID, name, TextUtils.isEmpty(publicUri) ? exportedPath : publicUri);
+                notifyFileDone(conversationID, exported.fileName, exported.openTarget(originalPath));
                 broadcastEvent("messageUpdated", conversationID, null, null);
             } catch (JSONException ignored) {
             }
         }, "nwt-export-group-file").start();
+    }
+
+    /** Result of copying a received file into the public Download folder. */
+    static final class ExportedFile {
+        String uri = "";
+        /** Renamed public file, named after the sender's original name. */
+        String exportedPath = "";
+        /** Human readable location, e.g. Download/Nwt/张三/报告.pdf. */
+        String location = "";
+        /** Name the public file actually got (after de-duplication, if any). */
+        String fileName = "";
+        /** Private copy kept inside the app; used for re-export. */
+        String path = "";
+        String error = "";
+
+        boolean ok() {
+            return TextUtils.isEmpty(error);
+        }
+
+        /** Extra fields to write on the chat message record, if truly saved. */
+        void applyTo(JSONObject patch, String originalPath, long size) throws JSONException {
+            patch.put("filePath", originalPath);
+            patch.put("fileSize", size);
+            patch.put("progressDone", size);
+            patch.put("progressTotal", size);
+            if (!ok()) {
+                patch.put("exportError", error);
+                return;
+            }
+            patch.put("exportedPath", exportedPath);
+            patch.put("publicUri", uri);
+            patch.put("savedLocation", location);
+            patch.put("fileName", fileName);
+            patch.put("exportError", "");
+        }
+
+        String openTarget(String originalPath) {
+            if (!TextUtils.isEmpty(uri)) {
+                return uri;
+            }
+            if (!TextUtils.isEmpty(exportedPath) && new File(exportedPath).isFile()) {
+                return exportedPath;
+            }
+            return originalPath;
+        }
+    }
+
+    /**
+     * Builds the public file name from the name the sender offered. A sender
+     * may transmit a full Windows path (e.g. "C:\\Users\\x\\视频\\a.mp4");
+     * only its last segment is the file name, on both Windows and Android.
+     */
+    private static String receivedFileName(String displayName, String originalPath) {
+        String wanted = baseName(displayName);
+        if (wanted.isEmpty() || "file".equals(wanted) && TextUtils.isEmpty(displayName)) {
+            wanted = baseName(originalPath == null ? "" : new File(originalPath).getName());
+        }
+        if (nameHasNoExtension(wanted)) {
+            String ext = extensionOf(originalPath == null ? "" : new File(originalPath).getName());
+            if (!ext.isEmpty()) {
+                wanted = wanted + ext;
+            }
+        }
+        return wanted;
+    }
+
+    /**
+     * Last path segment of a sender-side name, accepting both slash styles
+     * and dropping empty trailing separators. Returns "" when nothing usable
+     * is left, so callers can fall back to the received file's temp name.
+     */
+    private static String baseName(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String normalized = raw.trim().replace('\\', '/');
+        int slash = normalized.lastIndexOf('/');
+        String last = (slash >= 0 ? normalized.substring(slash + 1) : normalized).trim();
+        // A path ending in a separator (".../") has no file name.
+        if (last.isEmpty() || ".".equals(last) || "..".equals(last)) {
+            return "";
+        }
+        return Util.sanitizeFileName(last);
+    }
+
+    private static boolean nameHasNoExtension(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot <= 0 || dot == name.length() - 1;
+    }
+
+    private static String extensionOf(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot <= 0 || dot == name.length() - 1 || name.length() - dot > 16) {
+            return "";
+        }
+        return name.substring(dot);
+    }
+
+    /**
+     * Copies a received file into {@code Download/Nwt/<conversation>/}.
+     *
+     * <p>The public file keeps the sender's original file name and extension.
+     * The protocol's {@code name} may carry a full sender path, so only its
+     * last segment is used. A name already taken in the folder gets a numeric
+     * suffix before the extension: {@code 图片 (1).png}, {@code 图片 (2).png}
+     * (same rule as the private folder). Older versions saved received files
+     * as {@code 1681234567890_xxx.tmp} or with the sender's full path, so the
+     * destination name is always derived from the sender offer, never from
+     * the private temp file.
+     */
+    static ExportedFile exportReceivedFile(Context context, String originalPath,
+                                           String displayName, String conversation,
+                                           String logLabel) {
+        ExportedFile exported = new ExportedFile();
+        File source = new File(originalPath == null ? "" : originalPath);
+        if (!source.isFile() || source.length() <= 0) {
+            exported.error = "接收文件不存在或为空";
+            return exported;
+        }
+        String folder = Util.sanitizeFileName(conversation);
+        String wanted = receivedFileName(displayName, originalPath);
+        exported.fileName = wanted;
+        exported.path = originalPath;
+        try {
+            File base = new File(Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS), "Nwt");
+            File dir = new File(base, folder);
+            if (Build.VERSION.SDK_INT >= 29) {
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw new IOException("无法创建下载目录");
+                }
+                // Pick the next free name in the conversation folder and add
+                // it to the media index. Copying through MediaStore.insert()
+                // with an existing name makes the provider reuse the same
+                // physical path, which fails with UNIQUE[_data] on update.
+                File dest = FileExporter.uniqueFile(dir, wanted);
+                String chosen = dest.getName();
+                exported.fileName = chosen;
+                exported.location = "Download/Nwt/" + folder + "/" + chosen;
+                exported.exportedPath = dest.getAbsolutePath();
+                ContentResolver resolver = context.getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, chosen);
+                values.put(MediaStore.Downloads.MIME_TYPE, FileExporter.mimeFor(chosen));
+                values.put(MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/Nwt/" + folder);
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    throw new IOException("系统下载目录拒绝创建文件");
+                }
+                try {
+                    if (!FileExporter.copy(source, resolver.openOutputStream(uri))) {
+                        throw new IOException("写入不完整");
+                    }
+                    // Publish through the same URI. copy() closed and flushed
+                    // the stream; providers may update their size bookkeeping
+                    // a moment later, so checking size right here is racy.
+                    values.clear();
+                    values.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(uri, values, null, null);
+                } catch (Throwable t) {
+                    try {
+                        resolver.delete(uri, null, null);
+                    } catch (Throwable ignored) {
+                    }
+                    // The copy failed half-way: do not leave a partial file
+                    // behind, otherwise the next name would skip a number.
+                    //noinspection ResultOfMethodCallIgnored
+                    new File(dest.getAbsolutePath()).delete();
+                    throw t instanceof IOException ? (IOException) t
+                            : new IOException("保存到下载目录失败：" + t.getMessage(), t);
+                }
+                exported.uri = uri.toString();
+                return exported;
+            }
+            if (context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != PackageManager.PERMISSION_GRANTED) {
+                throw new IOException("需要存储权限才能保存到下载目录");
+            }
+            if (!dir.exists() && !dir.mkdirs()) {
+                throw new IOException("无法创建下载目录");
+            }
+            File dest = FileExporter.uniqueFile(dir, wanted);
+            try (FileOutputStream out = new FileOutputStream(dest)) {
+                if (!FileExporter.copy(source, out)) {
+                    throw new IOException("写入不完整");
+                }
+            }
+            exported.fileName = dest.getName();
+            exported.location = "Download/Nwt/" + folder + "/" + dest.getName();
+            exported.exportedPath = dest.getAbsolutePath();
+            MediaScannerConnection.scanFile(context,
+                    new String[]{dest.getAbsolutePath()},
+                    new String[]{FileExporter.mimeFor(dest.getName())}, null);
+            return exported;
+        } catch (Throwable t) {
+            exported.error = String.valueOf(t.getMessage());
+            Log.w(TAG, logLabel, t);
+            return exported;
+        }
+    }
+
+
+    private void commitStore() {
+        // apply() writes asynchronously; commit() blocks until the same change
+        // is on disk so that a following load() cannot observe a stale map.
+        Store.get(this).commitPreferences();
     }
 
     private void saveImageToGalleryAsync(final String conversationID, final long packetID,
@@ -676,11 +924,14 @@ public class NwtService extends Service {
                 } catch (JSONException ignored) {
                 }
             }
-            if (!TextUtils.isEmpty(senderPeerID)) {
-                store.updateByPacketPartFrom(conversationID, packetID, senderPeerID, partIndex, patch);
-            } else {
-                store.updateByPacketPart(conversationID, packetID, partIndex, patch);
+            synchronized (messageFileLock) {
+                if (!TextUtils.isEmpty(senderPeerID)) {
+                    store.updateByPacketPartFrom(conversationID, packetID, senderPeerID, partIndex, patch);
+                } else {
+                    store.updateByPacketPart(conversationID, packetID, partIndex, patch);
+                }
             }
+            commitStore();
             broadcastEvent("messageUpdated", conversationID, null, null);
         }, "nwt-save-gallery").start();
     }
@@ -795,63 +1046,69 @@ public class NwtService extends Service {
     // ------------------------------------------------------------------ actions
 
     private void handleSendText(Intent intent) {
-        String peerID = intent.getStringExtra("peerID");
-        String text = intent.getStringExtra("text");
-        String localId = intent.getStringExtra("localId");
+        final String peerID = intent.getStringExtra("peerID");
+        final String text = intent.getStringExtra("text");
+        final String localId = intent.getStringExtra("localId");
         if (TextUtils.isEmpty(peerID) || TextUtils.isEmpty(text) || TextUtils.isEmpty(localId)) {
             return;
         }
-        try {
-            String packetText = Mobile.sendText(peerID, text);
-            JSONObject patch = new JSONObject();
-            patch.put("packetID", Long.parseLong(packetText));
-            patch.put("status", "sent");
-            store.updateByLocalId(peerID, localId, patch);
-            broadcastEvent("messageUpdated", peerID, null, null);
-        } catch (Throwable t) {
-            markSendFailed(peerID, localId, String.valueOf(t.getMessage()));
-        }
+        sendOnWorker("nwt-send-text", () -> {
+            try {
+                String packetText = Mobile.sendText(peerID, text);
+                JSONObject patch = new JSONObject();
+                patch.put("packetID", Long.parseLong(packetText));
+                patch.put("status", "sent");
+                applyMessagePatch(peerID, localId, patch);
+                broadcastEvent("messageUpdated", peerID, null, null);
+            } catch (Throwable t) {
+                markSendFailed(peerID, localId, String.valueOf(t.getMessage()));
+            }
+        });
     }
 
     private void handleSendGroupText(Intent intent) {
-        String conversationID = intent.getStringExtra("peerID");
-        String groupID = intent.getStringExtra("groupID");
-        String text = intent.getStringExtra("text");
-        String localId = intent.getStringExtra("localId");
+        final String conversationID = intent.getStringExtra("peerID");
+        final String groupID = intent.getStringExtra("groupID");
+        final String text = intent.getStringExtra("text");
+        final String localId = intent.getStringExtra("localId");
         if (TextUtils.isEmpty(conversationID) || TextUtils.isEmpty(groupID)
                 || TextUtils.isEmpty(text) || TextUtils.isEmpty(localId)) {
             return;
         }
-        try {
-            String packetText = Mobile.sendGroupText(groupID, text);
-            JSONObject patch = new JSONObject();
-            patch.put("packetID", Long.parseLong(packetText));
-            patch.put("status", "sent");
-            store.updateByLocalId(conversationID, localId, patch);
-            broadcastEvent("messageUpdated", conversationID, null, null);
-        } catch (Throwable t) {
-            markSendFailed(conversationID, localId, String.valueOf(t.getMessage()));
-        }
+        sendOnWorker("nwt-send-group-text", () -> {
+            try {
+                String packetText = Mobile.sendGroupText(groupID, text);
+                JSONObject patch = new JSONObject();
+                patch.put("packetID", Long.parseLong(packetText));
+                patch.put("status", "sent");
+                applyMessagePatch(conversationID, localId, patch);
+                broadcastEvent("messageUpdated", conversationID, null, null);
+            } catch (Throwable t) {
+                markSendFailed(conversationID, localId, String.valueOf(t.getMessage()));
+            }
+        });
     }
 
     private void handleSendFile(Intent intent) {
-        String peerID = intent.getStringExtra("peerID");
-        String path = intent.getStringExtra("path");
-        String name = intent.getStringExtra("name");
-        String localId = intent.getStringExtra("localId");
+        final String peerID = intent.getStringExtra("peerID");
+        final String path = intent.getStringExtra("path");
+        final String name = intent.getStringExtra("name");
+        final String localId = intent.getStringExtra("localId");
         if (TextUtils.isEmpty(peerID) || TextUtils.isEmpty(path) || TextUtils.isEmpty(localId)) {
             return;
         }
-        try {
-            String taskText = Mobile.sendFile(peerID, path, name == null ? "" : name);
-            JSONObject patch = new JSONObject();
-            patch.put("taskID", Long.parseLong(taskText));
-            patch.put("status", "sent");
-            store.updateByLocalId(peerID, localId, patch);
-            broadcastEvent("messageUpdated", peerID, null, null);
-        } catch (Throwable t) {
-            markSendFailed(peerID, localId, String.valueOf(t.getMessage()));
-        }
+        sendOnWorker("nwt-send-file", () -> {
+            try {
+                String taskText = Mobile.sendFile(peerID, path, name == null ? "" : name);
+                JSONObject patch = new JSONObject();
+                patch.put("taskID", Long.parseLong(taskText));
+                patch.put("status", "sent");
+                applyMessagePatch(peerID, localId, patch);
+                broadcastEvent("messageUpdated", peerID, null, null);
+            } catch (Throwable t) {
+                markSendFailed(peerID, localId, String.valueOf(t.getMessage()));
+            }
+        });
     }
 
     private void handleSendImage(Intent intent) {
@@ -861,23 +1118,20 @@ public class NwtService extends Service {
         if (TextUtils.isEmpty(peerID) || TextUtils.isEmpty(path) || TextUtils.isEmpty(localId)) {
             return;
         }
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    String raw = Mobile.sendImage(peerID, path);
-                    JSONObject result = new JSONObject(raw);
-                    JSONObject patch = new JSONObject();
-                    patch.put("packetID", Long.parseLong(result.optString("packetID", "0")));
-                    patch.put("taskID", Long.parseLong(result.optString("taskID", "0")));
-                    patch.put("status", "sent");
-                    store.updateByLocalId(peerID, localId, patch);
-                    broadcastEvent("messageUpdated", peerID, null, null);
-                } catch (Throwable t) {
-                    markSendFailed(peerID, localId, String.valueOf(t.getMessage()));
-                }
+        sendOnWorker("nwt-send-image", () -> {
+            try {
+                String raw = Mobile.sendImage(peerID, path);
+                JSONObject result = new JSONObject(raw);
+                JSONObject patch = new JSONObject();
+                patch.put("packetID", Long.parseLong(result.optString("packetID", "0")));
+                patch.put("taskID", Long.parseLong(result.optString("taskID", "0")));
+                patch.put("status", "sent");
+                applyMessagePatch(peerID, localId, patch);
+                broadcastEvent("messageUpdated", peerID, null, null);
+            } catch (Throwable t) {
+                markSendFailed(peerID, localId, String.valueOf(t.getMessage()));
             }
-        }, "nwt-send-image").start();
+        });
     }
 
     private void handleSendGroupFile(Intent intent) {
@@ -890,19 +1144,19 @@ public class NwtService extends Service {
                 || TextUtils.isEmpty(path) || TextUtils.isEmpty(localId)) {
             return;
         }
-        new Thread(() -> {
+        sendOnWorker("nwt-send-group-file", () -> {
             try {
                 String raw = Mobile.sendGroupFile(groupID, path, name == null ? "" : name);
                 JSONObject result = new JSONObject(raw);
                 JSONObject patch = new JSONObject();
                 patch.put("packetID", Long.parseLong(result.optString("packetID", "0")));
                 patch.put("status", "sent");
-                store.updateByLocalId(conversationID, localId, patch);
+                applyMessagePatch(conversationID, localId, patch);
                 broadcastEvent("messageUpdated", conversationID, null, null);
             } catch (Throwable t) {
                 markSendFailed(conversationID, localId, String.valueOf(t.getMessage()));
             }
-        }, "nwt-send-group-file").start();
+        });
     }
 
     private void handleSendGroupImage(Intent intent) {
@@ -914,19 +1168,29 @@ public class NwtService extends Service {
                 || TextUtils.isEmpty(path) || TextUtils.isEmpty(localId)) {
             return;
         }
-        new Thread(() -> {
+        sendOnWorker("nwt-send-group-image", () -> {
             try {
                 String raw = Mobile.sendGroupImage(groupID, path);
                 JSONObject result = new JSONObject(raw);
                 JSONObject patch = new JSONObject();
                 patch.put("packetID", Long.parseLong(result.optString("packetID", "0")));
                 patch.put("status", "sent");
-                store.updateByLocalId(conversationID, localId, patch);
+                applyMessagePatch(conversationID, localId, patch);
                 broadcastEvent("messageUpdated", conversationID, null, null);
             } catch (Throwable t) {
                 markSendFailed(conversationID, localId, String.valueOf(t.getMessage()));
             }
-        }, "nwt-send-group-image").start();
+        });
+    }
+
+    private static void sendOnWorker(String name, Runnable work) {
+        new Thread(work, name).start();
+    }
+
+    private void applyMessagePatch(String conversationID, String localId, JSONObject patch) {
+        synchronized (messageFileLock) {
+            store.updateByLocalId(conversationID, localId, patch);
+        }
     }
 
     private void markSendFailed(String peerID, String localId, String error) {
@@ -934,7 +1198,7 @@ public class NwtService extends Service {
             JSONObject patch = new JSONObject();
             patch.put("status", "failed");
             patch.put("error", error == null ? "发送失败" : error);
-            store.updateByLocalId(peerID, localId, patch);
+            applyMessagePatch(peerID, localId, patch);
         } catch (JSONException ignored) {
         }
         broadcastEvent("messageUpdated", peerID, "发送失败：" + error, null);
@@ -942,6 +1206,11 @@ public class NwtService extends Service {
 
     private void requestAvatar(final String peerID) {
         if (TextUtils.isEmpty(peerID) || !avatarRequested.add(peerID)) {
+            return;
+        }
+        Long retryAfter = avatarRetryAfter.get(peerID);
+        if (retryAfter != null && retryAfter > System.currentTimeMillis()) {
+            avatarRequested.remove(peerID);
             return;
         }
         new Thread(new Runnable() {
@@ -956,6 +1225,33 @@ public class NwtService extends Service {
         }, "nwt-avatar").start();
     }
 
+    private void clearAvatar(String peerID) {
+        if (TextUtils.isEmpty(peerID)) {
+            return;
+        }
+        avatarRetryAfter.remove(peerID);
+        String safe = peerID.replaceAll("[^a-zA-Z0-9_-]", "_");
+        File dest = new File(new File(getFilesDir(), "avatars"), safe + ".png");
+        boolean changed;
+        synchronized (prefCommitLock) {
+            JSONObject peer = store.getPeer(peerID);
+            if (peer == null || TextUtils.isEmpty(peer.optString("avatarPath", ""))) {
+                changed = false;
+            } else {
+                store.setPeerAvatar(peerID, "");
+                changed = true;
+            }
+            if (changed) {
+                commitStore();
+            }
+        }
+        if (changed) {
+            //noinspection ResultOfMethodCallIgnored
+            if (dest.exists()) dest.delete();
+            broadcastEvent("peer", peerID, null, null);
+        }
+    }
+
     private void saveIncomingAvatar(String peerID) {
         if (TextUtils.isEmpty(peerID)) {
             return;
@@ -963,19 +1259,12 @@ public class NwtService extends Service {
         try {
             String base64 = Mobile.avatar(peerID);
             if (TextUtils.isEmpty(base64)) {
-                File dir = new File(getFilesDir(), "avatars");
-                String safe = peerID.replaceAll("[^a-zA-Z0-9_-]", "_");
-                File dest = new File(dir, safe + ".png");
-                if (dest.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    dest.delete();
-                }
-                store.setPeerAvatar(peerID, "");
-                broadcastEvent("peer", peerID, null, null);
+                clearAvatar(peerID);
                 return;
             }
             byte[] data = Base64.decode(base64, Base64.DEFAULT);
             if (data.length == 0 || data.length > (1 << 20)) {
+                avatarRequested.remove(peerID);
                 return;
             }
             File dir = new File(getFilesDir(), "avatars");
@@ -994,11 +1283,16 @@ public class NwtService extends Service {
                 dest.delete();
             }
             if (tmp.renameTo(dest)) {
-                store.setPeerAvatar(peerID, dest.getAbsolutePath());
+                avatarRetryAfter.remove(peerID);
+                synchronized (prefCommitLock) {
+                    store.setPeerAvatar(peerID, dest.getAbsolutePath());
+                }
+                commitStore();
                 broadcastEvent("peer", peerID, null, null);
             } else {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
+                avatarRequested.remove(peerID);
             }
         } catch (Throwable t) {
             Log.w(TAG, "avatar save", t);
@@ -1045,6 +1339,9 @@ public class NwtService extends Service {
                     String peerJSON = Mobile.probePeer(target);
                     JSONObject peer = new JSONObject(peerJSON);
                     store.upsertPeer(peer);
+                    // The user explicitly asked for this peer: allow an
+                    // avatar retry even if the last attempt was unanswered.
+                    avatarRetryAfter.remove(peer.optString("id", ""));
                     requestAvatar(peer.optString("id", ""));
                     refreshOnlineCount();
                     broadcastEvent("peer", peer.optString("id", null), "已连接 " + peer.optString("name", target), null);
@@ -1224,7 +1521,7 @@ public class NwtService extends Service {
 
     @SuppressWarnings("deprecation")
     private void notifyMessage(String peerID, JSONObject msg) {
-        if (peerID != null && peerID.equals(visiblePeerId)) {
+        if (isVisible(peerID)) {
             return;
         }
         String text = Util.preview(msg);
@@ -1269,7 +1566,7 @@ public class NwtService extends Service {
     }
 
     private void notifyFileDone(String peerID, String name, String path) {
-        if (peerID != null && peerID.equals(visiblePeerId)) {
+        if (isVisible(peerID)) {
             return;
         }
         JSONObject msg = new JSONObject();
@@ -1328,5 +1625,9 @@ public class NwtService extends Service {
             intent.putExtra("error", error);
         }
         sendBroadcast(intent);
+    }
+
+    private static boolean isVisible(String conversationID) {
+        return conversationID != null && visiblePeerIds.contains(conversationID);
     }
 }

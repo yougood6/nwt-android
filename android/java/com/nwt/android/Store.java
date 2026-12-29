@@ -438,6 +438,11 @@ final class Store {
         saveGroupMap(map);
     }
 
+    /** Flush pending SharedPreferences edits so later reads see them. */
+    void commitPreferences() {
+        prefs.edit().commit();
+    }
+
     void clearGroupUnread(String groupId) {
         if (groupId == null) {
             return;

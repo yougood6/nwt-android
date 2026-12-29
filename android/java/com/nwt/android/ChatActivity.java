@@ -77,8 +77,11 @@ public class ChatActivity extends Activity {
             }
             String eventType = intent.getStringExtra("type");
             String eventPeer = intent.getStringExtra("peerID");
+            // Only the conversation this screen shows may trigger a reload. Events
+            // for other chats (or toasts) must not yank the list scroll position,
+            // otherwise plain scrolling while other people chat gets undone.
             boolean incomingMessage = "message".equals(eventType)
-                    && (TextUtils.isEmpty(eventPeer) || peerID.equals(eventPeer));
+                    && peerID.equals(eventPeer);
             reload(incomingMessage);
         }
     };
@@ -168,7 +171,7 @@ public class ChatActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        NwtService.visiblePeerId = peerID;
+        NwtService.visiblePeerIds.add(peerID);
         if (isGroup) {
             store.clearGroupUnread(groupID);
         } else {
@@ -179,9 +182,9 @@ public class ChatActivity extends Activity {
 
     @Override
     protected void onPause() {
-        if (peerID != null && peerID.equals(NwtService.visiblePeerId)) {
-            NwtService.visiblePeerId = null;
-        }
+        // A -> B: B.onResume clears our flag and sets its own key, so only the
+        // owner of the visible conversation may clear the key.
+        NwtService.visiblePeerIds.remove(peerID);
         super.onPause();
     }
 
@@ -582,11 +585,20 @@ public class ChatActivity extends Activity {
             AlertDialog.Builder builder = new AlertDialog.Builder(this)
                     .setTitle("文件")
                     .setMessage(message.toString());
-            if ("done".equals(status) && !publicUri.isEmpty()) {
+            boolean out = "out".equals(msg.optString("direction", ""));
+            String exported = msg.optString("exportedPath", "");
+            boolean exportedExists = !exported.isEmpty() && new File(exported).isFile();
+            boolean hasPublicFile = !publicUri.isEmpty() || exportedExists;
+            if ("done".equals(status) && hasPublicFile) {
+                String openUri = publicUri;
+                if (openUri.isEmpty()) {
+                    openUri = new Uri.Builder().scheme("file").path(exported).build().toString();
+                }
+                final String openTarget = openUri;
                 builder.setPositiveButton("打开文件", (dialog, which) ->
-                        openExportedFile(publicUri, fileNameText));
+                        openExportedFile(openTarget, fileNameText));
                 builder.setNegativeButton("关闭", null);
-            } else if ("done".equals(status) && !path.isEmpty() && new File(path).isFile()) {
+            } else if (!out && "done".equals(status) && !path.isEmpty() && new File(path).isFile()) {
                 builder.setPositiveButton("导出并打开", (dialog, which) ->
                         exportExistingFile(msg, fileNameText));
                 builder.setNegativeButton("关闭", null);
@@ -607,6 +619,17 @@ public class ChatActivity extends Activity {
         }
     }
 
+    private static String exportedPath(JSONObject msg) {
+        String publicPath = msg.optString("exportedPath", "");
+        return publicPath.isEmpty() ? msg.optString("filePath", "") : publicPath;
+    }
+
+    /**
+     * Saves a file that is marked done but has no public copy yet (either it
+     * was kept only in the private folder by an older version, or the earlier
+     * export failed). Uses the same conversation folder + original-name rule
+     * as automatic reception.
+     */
     private void exportExistingFile(final JSONObject msg, final String name) {
         final String path = msg.optString("filePath", "");
         final long taskID = msg.optLong("taskID", 0);
@@ -618,27 +641,40 @@ public class ChatActivity extends Activity {
             return;
         }
         Toast.makeText(this, "正在导出到下载目录…", Toast.LENGTH_SHORT).show();
+        final String conversation = isGroup ? groupID : peerID;
+        final String folder = isGroup ? groupDisplayName() : singleDisplayName();
         new Thread(() -> {
             try {
-                FileExporter.Result result = FileExporter.exportToDownloads(
-                        getApplicationContext(), new File(path), name);
+                final NwtService.ExportedFile result = NwtService.exportReceivedFile(
+                        getApplicationContext(), path, name, folder, "re-export file");
                 JSONObject patch = new JSONObject();
-                patch.put("publicUri", result.uri == null ? "" : result.uri);
-                patch.put("exportedPath", result.path == null ? path : result.path);
-                patch.put("savedLocation", result.location == null ? path : result.location);
+                if (result.ok()) {
+                    patch.put("publicUri", result.uri);
+                    patch.put("exportedPath", result.exportedPath);
+                    patch.put("savedLocation", result.location);
+                    patch.put("fileName", result.fileName);
+                    patch.put("exportError", "");
+                } else {
+                    patch.put("exportError", result.error);
+                }
                 if (isGroup && packetID > 0) {
-                    store.updateByPacketPartFrom(peerID, packetID, senderPeerID, partIndex, patch);
+                    store.updateByPacketPartFrom(conversation, packetID, senderPeerID, partIndex, patch);
                 } else if (taskID > 0) {
-                    store.updateByTaskId(peerID, taskID, patch);
+                    store.updateByTaskId(conversation, taskID, patch);
                 } else if (!localId.isEmpty()) {
-                    store.updateByLocalId(peerID, localId, patch);
+                    store.updateByLocalId(conversation, localId, patch);
                 }
                 final String uri = result.uri;
                 final String location = result.location;
+                final String exportedName = TextUtils.isEmpty(result.fileName) ? name : result.fileName;
+                final String error = result.error;
                 runOnUiThread(() -> {
                     reload(false);
-                    if (!TextUtils.isEmpty(uri)) {
-                        openExportedFile(uri, name);
+                    if (!result.ok()) {
+                        Toast.makeText(ChatActivity.this,
+                                "导出失败：" + error, Toast.LENGTH_LONG).show();
+                    } else if (!TextUtils.isEmpty(uri)) {
+                        openExportedFile(uri, exportedName);
                     } else {
                         Toast.makeText(ChatActivity.this,
                                 "已保存到 " + location, Toast.LENGTH_LONG).show();
@@ -651,12 +687,38 @@ public class ChatActivity extends Activity {
         }, "nwt-export-old-file").start();
     }
 
+    private String groupDisplayName() {
+        JSONObject group = store.getGroup(groupID);
+        String name = group == null ? "" : group.optString("name", "");
+        return TextUtils.isEmpty(name) ? "群聊" : name;
+    }
+
+    private String singleDisplayName() {
+        JSONObject peer = store.getPeer(peerID);
+        String name = peer == null ? "" : peer.optString("name", "");
+        if (TextUtils.isEmpty(name)) {
+            name = peerName == null ? "" : peerName;
+        }
+        return TextUtils.isEmpty(name) ? "内网通用户" : name;
+    }
+
     private void openExportedFile(String uri, String name) {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(Uri.parse(uri), Util.mimeTypeForName(name));
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
+            try {
+                startActivity(intent);
+            } catch (android.content.ActivityNotFoundException noViewer) {
+                // Some types (e.g. .apk, .reg, unknown extensions) have no
+                // VIEW handler; let the user at least pick where to send the file.
+                Intent share = Intent.createChooser(new Intent(Intent.ACTION_SEND)
+                        .setType(Util.mimeTypeForName(name))
+                        .putExtra(Intent.EXTRA_STREAM, Uri.parse(uri))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "用其他应用打开");
+                share.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(share);
+            }
         } catch (Throwable t) {
             Toast.makeText(this, "没有可打开此文件的应用：" + t.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -675,12 +737,22 @@ public class ChatActivity extends Activity {
                 return "正在接收 " + percent + "% · " + Util.formatSize(done) + " / " + Util.formatSize(total);
             }
             case "done":
-                if (!out && !msg.optString("publicUri", "").isEmpty()) {
+                if (out) {
+                    return "对方已接收";
+                }
+                boolean exported = !msg.optString("publicUri", "").isEmpty()
+                        || !msg.optString("exportedPath", "").isEmpty()
+                        && new File(msg.optString("exportedPath", "")).isFile();
+                if (exported) {
                     return "已接收并保存 · 点击打开";
                 }
-                return out ? "对方已接收" : "已接收并保存 · 点击查看位置";
+                if (!msg.optString("exportError", "").isEmpty()) {
+                    return "已接收，但保存到下载目录失败 · 点击查看";
+                }
+                return "已接收并保存 · 点击查看位置";
             case "error":
-                return "接收失败：" + msg.optString("error", "未知错误");
+                return ("error".equals(status) && out ? "发送失败：" : "接收失败：")
+                        + msg.optString("error", "未知错误");
             case "finalizing":
                 return "正在保存到下载目录…";
             case "sending":
@@ -832,6 +904,16 @@ public class ChatActivity extends Activity {
             int horizontalPad = Util.dp(ChatActivity.this, "image".equals(kind) ? 8 : 14);
             bubble.setPadding(horizontalPad, Util.dp(ChatActivity.this, "image".equals(kind) ? 8 : 9),
                     horizontalPad, Util.dp(ChatActivity.this, 7));
+            // The row is a horizontal LinearLayout. Android measures it left
+            // to right, so for an outgoing bubble it only knows about the
+            // avatar that comes AFTER it at the end: without an explicit cap
+            // the text wraps to the full row width and then the avatar pushes
+            // the whole bubble off the left edge (long sent messages get
+            // clipped). Cap the text to the width that is really left beside
+            // the avatar; incoming (avatar first) already measures fine.
+            int textWidth = bubbleTextMaxWidth();
+            msgText.setMaxWidth(textWidth);
+            senderName.setMaxWidth(textWidth);
             msgText.setTextColor(out ? Color.WHITE : getColor(R.color.text_primary));
             meta.setTextColor(out ? Color.parseColor("#D9FFFFFF") : getColor(R.color.text_hint));
             if (isGroup && !out) {
@@ -931,6 +1013,19 @@ public class ChatActivity extends Activity {
             meta.setText(metaText.toString());
             return convertView;
         }
+    }
+
+    /**
+     * Maximum width available to the text inside a message bubble. Row =
+     * list content width - avatar (36dp + 8dp margin) - bubble horizontal
+     * padding (14dp each side) - a small safety margin.
+     */
+    private int bubbleTextMaxWidth() {
+        int width = list.getWidth() > 0 ? list.getWidth()
+                : getResources().getDisplayMetrics().widthPixels;
+        width -= list.getPaddingLeft() + list.getPaddingRight();
+        width -= Util.dp(this, 36 + 8 + 14 * 2 + 4);
+        return Math.max(Util.dp(this, 96), width);
     }
 
     private void bindAvatar(FrameLayout box, TextView initial, ImageView image,

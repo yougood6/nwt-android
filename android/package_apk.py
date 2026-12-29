@@ -9,7 +9,10 @@ def main():
     base = os.path.join(build, "base.apk")
     out = os.path.join(build, "unsigned.apk")
     dex = os.path.join(build, "dex", "classes.dex")
-    aar = os.path.join(here, "libs", "nwt.aar")
+    # An AAR placed next to the build output (e.g. build11/nwt.aar) wins, so
+    # experimental builds can embed fresh Go bindings without touching libs/.
+    local_aar = os.path.join(build, "nwt.aar")
+    aar = local_aar if os.path.exists(local_aar) else os.path.join(here, "libs", "nwt.aar")
     with zipfile.ZipFile(base, "r") as zin, \
             zipfile.ZipFile(aar, "r") as zaar, \
             zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:

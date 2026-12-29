@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -33,7 +34,7 @@ import (
 	"goim/internal/neiwangtong"
 )
 
-const Version = "1.6.5"
+const Version = "1.6.8"
 
 type startConfig struct {
 	ID               string        `json:"id"`
@@ -129,6 +130,9 @@ var (
 
 	groupsMu sync.Mutex
 	groups   = map[string]*groupRecord{}
+
+	peersMu sync.Mutex
+	peers   = map[string]string{}
 )
 
 func init() {
@@ -327,6 +331,11 @@ func Start(configJSON string) error {
 
 	avatar := loadAvatar(cfg.AvatarBase64)
 	selfAvatar.Store(avatar)
+	// Drop display names from the previous run: a file received before the
+	// first peer/group update falls back to "未命名会话", never to a stale name.
+	peersMu.Lock()
+	peers = map[string]string{}
+	peersMu.Unlock()
 
 	profile := neiwangtong.Peer{
 		Name: cfg.Name, Group: cfg.Group, Sign: cfg.Sign, Gender: cfg.Gender,
@@ -368,6 +377,11 @@ func Start(configJSON string) error {
 		},
 		Callbacks: neiwangtong.Callbacks{
 			Peer: func(p neiwangtong.Peer) {
+				if name := strings.TrimSpace(p.Name); name != "" {
+					peersMu.Lock()
+					peers[strings.ToLower(strings.TrimSpace(p.ID))] = name
+					peersMu.Unlock()
+				}
 				emit(map[string]any{"type": "peer", "peer": peerToJSON(p)})
 			},
 			Message: func(peerID string, message neiwangtong.DirectMessage) error {
@@ -460,7 +474,8 @@ func Start(configJSON string) error {
 				accepted[acceptKey] = true
 				acceptedFiles[fileKey] = true
 				acceptedMu.Unlock()
-				dest := reserveDownloadPath(offer.Name)
+				conversation := strings.ToLower(strings.TrimSpace(peerID))
+				dest := reserveDownloadPath(folderName(peerDisplayNames()[conversation]), offer.Name)
 				emit(map[string]any{
 					"type": "fileOffer", "peerID": peerID,
 					"taskID": offer.TaskID, "fileID": offer.FileID,
@@ -657,7 +672,8 @@ func Start(configJSON string) error {
 							index++
 							continue
 						}
-						dest := reserveDownloadPath(ref.Name)
+						conversation := "group:" + strings.ToLower(strings.TrimSpace(message.GroupID))
+						dest := reserveDownloadPath(folderName(peerDisplayNames()[conversation]), ref.Name)
 						ev := copyEvent(base)
 						ev["kind"] = "file"
 						ev["index"] = index
@@ -798,8 +814,11 @@ func acceptIncomingGroupFile(svc *neiwangtong.Service, senderPeerID, groupID str
 }
 
 func sanitizeFileName(name string) string {
+	// The sender's file name may be a whole Windows path. Both slash styles
+	// are separators on Android/Linux, so take the last segment first and
+	// only then sanitize the characters inside it.
 	name = strings.ReplaceAll(name, "\\", "/")
-	name = filepath.Base(name)
+	name = path.Base(name)
 	if name == "" || name == "." || name == "/" {
 		name = "received_file"
 	}
@@ -809,7 +828,7 @@ func sanitizeFileName(name string) string {
 		case '<', '>', ':', '"', '/', '\\', '|', '?', '*':
 			b.WriteRune('_')
 		default:
-			if r >= 32 {
+			if r >= 32 && r != 127 {
 				b.WriteRune(r)
 			}
 		}
@@ -818,22 +837,62 @@ func sanitizeFileName(name string) string {
 	if out == "" || out == "." || out == ".." {
 		out = "received_file"
 	}
-	if len(out) > 180 {
+	// Trim by runes, not bytes, so a long Chinese name is never cut in the
+	// middle of a UTF-8 sequence.
+	runes := []rune(out)
+	if len(runes) > 180 {
 		ext := filepath.Ext(out)
-		if len(ext) > 20 {
+		if len([]rune(ext)) > 20 {
 			ext = ""
 		}
-		out = out[:180-len(ext)] + ext
+		keep := 180 - len([]rune(ext))
+		out = string(runes[:keep]) + ext
 	}
 	return out
 }
 
-func reserveDownloadPath(name string) string {
-	dir, _ := downloadDir.Load().(string)
-	if dir == "" {
-		dir = os.TempDir()
+// baseFileName is the file-name part of a sender-side name or path.
+// It is what the conversation folder and the public copy of a received file
+// should use: the last path segment, with the original extension.
+func baseFileName(name string) string {
+	return sanitizeFileName(name)
+}
+
+// folderName turns a conversation display name into a single safe path
+// component. Separators, wildcards and control characters are replaced so a
+// remote nickname can never escape the download directory.
+func folderName(name string) string {
+	name = strings.TrimSpace(name)
+	var b strings.Builder
+	for _, r := range name {
+		switch r {
+		case '\\', '/', ':', '*', '?', '"', '<', '>', '|':
+			b.WriteRune('_')
+		default:
+			if r >= 32 && r != 127 {
+				b.WriteRune(r)
+			}
+		}
 	}
-	_ = os.MkdirAll(dir, 0o755)
+	out := strings.TrimRight(strings.TrimSpace(b.String()), ". ")
+	if out == "" || out == "." || out == ".." {
+		return "未命名会话"
+	}
+	runes := []rune(out)
+	if len(runes) > 64 {
+		out = string(runes[:64])
+	}
+	return out
+}
+
+// reserveDownloadPath reserves a unique destination next to the download root
+// inside the conversation folder, keeping the sender's file name and extension.
+func reserveDownloadPath(folder, name string) string {
+	root, _ := downloadDir.Load().(string)
+	if root == "" {
+		root = os.TempDir()
+	}
+	_ = os.MkdirAll(root, 0o755)
 	base := sanitizeFileName(name)
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
@@ -842,6 +901,13 @@ func reserveDownloadPath(name string) string {
 	}
 	downloadMu.Lock()
 	defer downloadMu.Unlock()
+	if folder == "" {
+		folder = "未命名会话"
+	}
+	dir := filepath.Join(root, folder)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		dir = root
+	}
 	for i := 0; i < 10000; i++ {
 		candidate := filepath.Join(dir, base)
 		if i > 0 {
@@ -859,6 +925,27 @@ func reserveDownloadPath(name string) string {
 	candidate := filepath.Join(dir, fmt.Sprintf("%d_%s", time.Now().UnixNano(), base))
 	reserved[candidate] = true
 	return candidate
+}
+
+// peerDisplayNames returns a snapshot of known conversation display names.
+// The Go layer never overwrites a stored name with an empty string.
+func peerDisplayNames() map[string]string {
+	names := map[string]string{}
+	groupsMu.Lock()
+	for id, record := range groups {
+		if record != nil && strings.TrimSpace(record.Name) != "" {
+			names["group:"+id] = strings.TrimSpace(record.Name)
+		}
+	}
+	groupsMu.Unlock()
+	peersMu.Lock()
+	for id, name := range peers {
+		if strings.TrimSpace(name) != "" {
+			names[id] = strings.TrimSpace(name)
+		}
+	}
+	peersMu.Unlock()
+	return names
 }
 
 func copyEvent(base map[string]any) map[string]any {
@@ -1446,6 +1533,11 @@ func ProbePeer(target string) (string, error) {
 		return "", err
 	}
 	j := peerToJSON(peer)
+	if name := strings.TrimSpace(peer.Name); name != "" {
+		peersMu.Lock()
+		peers[strings.ToLower(strings.TrimSpace(peer.ID))] = name
+		peersMu.Unlock()
+	}
 	emit(map[string]any{"type": "peer", "peer": j})
 	b, _ := json.Marshal(j)
 	return string(b), nil
@@ -1455,6 +1547,15 @@ func ProbePeer(target string) (string, error) {
 func SetBroadcastEnabled(enabled bool) {
 	if svc := current.Load(); svc != nil {
 		svc.SetBroadcastEnabled(enabled)
+	}
+}
+
+// KickLinkSweep runs the stale-session check now. Call it when the Android
+// process comes back from a freeze (onResume, network restored) so peers are
+// re-dialled immediately rather than at the next periodic sweep.
+func KickLinkSweep() {
+	if svc := current.Load(); svc != nil {
+		svc.KickLinkSweep()
 	}
 }
 

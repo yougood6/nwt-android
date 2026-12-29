@@ -162,17 +162,33 @@ func (t *ENetTransport) session(remote netip.AddrPort, create bool) *enetSession
 	defer t.mu.Unlock()
 	s := t.sessions[remote]
 	if s == nil && create && len(t.sessions) < maxSessions {
-		// Slots are local, scoped to an endpoint. Cycling also keeps stale
-		// packets from a previous connection out of the replacement session.
-		t.nextSlot = (t.nextSlot + 1) % enetNoPeer
-		s = &enetSession{
-			target: remote, localSlot: t.nextSlot, mtu: 1400, ctrlSeq: 1,
-			ready: make(chan struct{}), done: make(chan struct{}), ackWake: make(chan struct{}, 1),
-			lastSeen: time.Now(), pending: make(map[fragmentKey]struct{}),
-			fragments: make(map[fragmentKey]*enetFragments),
-		}
-		t.sessions[remote] = s
+		s = t.newSessionLocked(remote)
 	}
+	return s
+}
+
+// freshSessionLocked replaces the entry for remote while t.mu is held.
+func (t *ENetTransport) freshSessionLocked(remote netip.AddrPort) *enetSession {
+	if len(t.sessions) >= maxSessions {
+		if _, present := t.sessions[remote]; !present {
+			return nil
+		}
+	}
+	return t.newSessionLocked(remote)
+}
+
+// newSessionLocked allocates a session and stores it; t.mu must be held.
+func (t *ENetTransport) newSessionLocked(remote netip.AddrPort) *enetSession {
+	// Slots are local, scoped to an endpoint. Cycling also keeps stale
+	// packets from a previous connection out of the replacement session.
+	t.nextSlot = (t.nextSlot + 1) % enetNoPeer
+	s := &enetSession{
+		target: remote, localSlot: t.nextSlot, mtu: 1400, ctrlSeq: 1,
+		ready: make(chan struct{}), done: make(chan struct{}), ackWake: make(chan struct{}, 1),
+		lastSeen: time.Now(), pending: make(map[fragmentKey]struct{}),
+		fragments: make(map[fragmentKey]*enetFragments),
+	}
+	t.sessions[remote] = s
 	return s
 }
 
@@ -192,6 +208,25 @@ func (t *ENetTransport) drop(s *enetSession) {
 	if wasActive && t.onLost != nil {
 		t.onLost(s.target)
 	}
+}
+
+// expireSession drops one idle session. Unlike Close it tells the far side:
+// the endpoint has forgotten us, so a silent delete would leave the other
+// party believing the session is still live until its own timeout. A peer
+// that is still reachable can open a new ENet session in response.
+func (t *ENetTransport) expireSession(s *enetSession) {
+	if t.sessions[s.target] == s {
+		s.mu.Lock()
+		if s.active {
+			var packet [10]byte
+			binary.BigEndian.PutUint16(packet[:2], s.remoteSlot|uint16(s.outgoing)<<12)
+			packet[2], packet[3] = enetDisconnect|enetUnsequenced, 255
+			binary.BigEndian.PutUint16(packet[4:6], s.ctrlSeq+1)
+			_, _ = t.conn.WriteToUDPAddrPort(packet[:], s.target)
+		}
+		s.mu.Unlock()
+	}
+	t.drop(s)
 }
 
 func (t *ENetTransport) dropTarget(target netip.AddrPort) {
@@ -221,7 +256,7 @@ func (t *ENetTransport) expire(now time.Time) {
 		}
 		s.mu.Unlock()
 		if stale {
-			t.drop(s)
+			t.expireSession(s)
 		}
 	}
 }
@@ -584,7 +619,22 @@ func (t *ENetTransport) Connect(ctx context.Context, target netip.AddrPort) erro
 	if s == nil {
 		return errors.New("内网通控制连接数已达上限")
 	}
+	// A session left in the map from an earlier attempt can be closed by an
+	// expire() between retries. Its ready/done channels are never re-opened,
+	// so the wait below would block until ctx.Done. Replace closed or failed
+	// sessions with a fresh one before sending CONNECT.
 	s.mu.Lock()
+	if s.closed || (!s.active && !s.connecting) {
+		t.mu.Lock()
+		if t.sessions[target] != s {
+			t.mu.Unlock()
+			s.mu.Unlock()
+			return ErrNotConnected
+		}
+		s = t.newSessionLocked(target)
+		t.mu.Unlock()
+		s.mu.Lock()
+	}
 	if s.active {
 		s.mu.Unlock()
 		return nil

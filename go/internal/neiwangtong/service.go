@@ -147,6 +147,23 @@ type Service struct {
 	cardSources    map[netip.AddrPort]string
 	reverseProbeAt map[netip.Addr]time.Time
 	files          map[uint64]fileOffer
+
+	// Liveness tracking. All link* maps are guarded by mu.
+	linkState      map[string]*linkHealth
+	linkSweeper    sync.Once
+	linkSweepStart chan struct{}
+}
+
+// linkHealth tracks a peer whose ENet session was lost without an X_QUIT
+// (timeout, reliable-frame failure, or the phone waking after a freeze).
+// Such a peer is re-dialled by the background sweeper a few times until it
+// answers again with its profile. It is only a retry hint: being listed online
+// never depends on receiving application frames within an arbitrary window,
+// because stock 3.4.3055 keeps a healthy session without talking to us often.
+type linkHealth struct {
+	lastDial time.Time
+	attempts int
+	retry    bool
 }
 
 type reverseChannel struct{ cancel context.CancelFunc }
@@ -197,7 +214,9 @@ func Start(cfg Config) (*Service, error) {
 		handshakeSem:       make(chan struct{}, 32),
 		discProbes:         make(map[netip.AddrPort][]chan Discovery),
 		reverseMediaLocks:  make(map[netip.Addr]*sync.Mutex),
-		broadcast:          !cfg.DisableBroadcast}
+		broadcast:          !cfg.DisableBroadcast,
+		linkState:          make(map[string]*linkHealth),
+		linkSweepStart:     make(chan struct{})}
 	s.selfDisc = Discovery{Kind: Announce, ID: cfg.ID, Broadcast: netip.AddrFrom4([4]byte{255, 255, 255, 255}), Trailer: uint16(cfg.ControlPort)}
 	interfaceName := ""
 	if cfg.Interface != nil {
@@ -248,7 +267,128 @@ func Start(cfg Config) (*Service, error) {
 	go s.enet.readLoop()
 	go s.readDiscovery(s.discConn)
 	go s.maintain()
+	s.startLinkSweeper()
 	return s, nil
+}
+
+// startLinkSweeper starts the one goroutine that watches for peers whose UDP
+// session was silently lost (e.g. after the Android process was frozen).
+func (s *Service) startLinkSweeper() {
+	s.linkSweeper.Do(func() {
+		go s.linkSweepLoop(time.Now().Add(linkSweepInterval))
+	})
+}
+
+func (s *Service) linkSweepLoop(next time.Time) {
+	for {
+		wait := time.Until(next)
+		if wait < 0 {
+			wait = 0
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-s.linkSweepStart:
+			// An immediate check was requested (app resumed / network back):
+			// run the sweep right away and restart the interval from now.
+			timer.Stop()
+			s.linkSweep()
+			next = time.Now().Add(linkSweepInterval)
+		case <-timer.C:
+			s.linkSweep()
+			next = time.Now().Add(linkSweepInterval)
+		}
+	}
+}
+
+// linkSweep re-dials peers whose ENet session actually failed (timeout,
+// reliable-frame failure, or a return from being frozen) and which have not
+// answered with a profile yet. Peers that are merely quiet are never marked
+// offline here: stock 3.4.3055 can keep an idle session alive with transport
+// ACKs alone, so silence is not evidence of disconnection. A real X_QUIT or
+// a user removing a peer clears the retry flag.
+func (s *Service) linkSweep() {
+	if s.ctx.Err() != nil {
+		return
+	}
+	now := time.Now()
+	var probeTargets []netip.AddrPort
+	var probePeer []string
+	s.mu.Lock()
+	for id, p := range s.peers {
+		if p == nil || p.peer.Online || s.local.Status == StatusInvisible {
+			continue
+		}
+		h := s.linkState[id]
+		if h == nil || !h.retry || h.attempts >= linkRetryMaxAttempts {
+			continue
+		}
+		if !p.control.IsValid() || s.handshakes[p.control] {
+			continue
+		}
+		if !h.lastDial.IsZero() && now.Sub(h.lastDial) < linkRetryCooldown {
+			continue
+		}
+		h.lastDial = now
+		h.attempts++
+		probeTargets = append(probeTargets, p.control)
+		probePeer = append(probePeer, id)
+	}
+	s.mu.Unlock()
+	for i, target := range probeTargets {
+		go s.redialLink(probePeer[i], target)
+	}
+}
+
+// redialLink re-opens the control session to a peer whose ENet session was
+// lost. It uses the same handshake path as discovery: Connect, then the
+// initial profile exchange. The peer answers with its profile and the normal
+// receiveProfile path marks it online again.
+func (s *Service) redialLink(id string, target netip.AddrPort) {
+	if s.ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	p := s.peers[id]
+	if p == nil || s.local.Status == StatusInvisible || p.peer.Online ||
+		!p.control.IsValid() || !p.control.Addr().Is4() || s.handshakes[p.control] ||
+		p.control != target {
+		s.mu.Unlock()
+		return
+	}
+	s.handshakes[target] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.handshakes, target)
+		s.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(s.ctx, linkProbeTimeout)
+	defer cancel()
+	if err := s.enet.Connect(ctx, target); err != nil {
+		if s.cfg.Trace != nil {
+			s.cfg.Trace(fmt.Sprintf("link redial connect id=%s target=%s: %v", id, target, err))
+		}
+		return
+	}
+	if err := s.sendInitialProfile(target, true); err != nil && s.cfg.Trace != nil {
+		s.cfg.Trace(fmt.Sprintf("link redial profile id=%s target=%s: %v", id, target, err))
+	}
+}
+
+// KickLinkSweep asks the background sweeper to check every peer right now
+// instead of waiting for its next tick. Android calls it when the app returns
+// to the foreground or the Wi-Fi connection is restored after a freeze.
+func (s *Service) KickLinkSweep() {
+	if s == nil || s.ctx.Err() != nil {
+		return
+	}
+	select {
+	case s.linkSweepStart <- struct{}{}:
+	default:
+	}
 }
 
 func keyForDiscovery(id [16]byte) string { return hex.EncodeToString(id[:]) }
@@ -556,6 +696,17 @@ const (
 	heartbeatInterval    = 6 * time.Second
 	broadcastInterval    = 45 * time.Second
 	coldBroadcastBackoff = 5 * time.Second
+
+	// linkSweepInterval is how often offline peers are considered for a
+	// proactive re-dial. On Android the process can be frozen by Doze / App
+	// Standby while its sockets and goroutine stacks stay in memory: reliable
+	// frames then time out and the session is dropped, after which the normal
+	// heartbeat loop (online peers only) never dials the peer again and the
+	// stock client does not re-handshake unless the user opens the app.
+	linkSweepInterval    = 20 * time.Second
+	linkRetryCooldown    = 20 * time.Second
+	linkRetryMaxAttempts = 3
+	linkProbeTimeout     = 4 * time.Second
 )
 
 func (s *Service) maintain() {
@@ -570,6 +721,7 @@ func (s *Service) maintain() {
 			return
 		case now := <-heartbeatTick.C:
 			s.enet.expire(now)
+			s.linkSweep()
 			s.mu.Lock()
 			var targets []netip.AddrPort
 			for _, p := range s.peers {
@@ -601,10 +753,29 @@ func (s *Service) onENetConnected(remote netip.AddrPort, _ *enetSession) {
 	if s.ctx.Err() != nil || !s.allows(remote) {
 		return
 	}
+	s.bindOutboundSessionIdentity(remote)
 	if err := s.sendInitialProfile(remote, true); err != nil && s.cfg.Trace != nil {
 		s.cfg.Trace(fmt.Sprintf("initial profile push %s: %v", remote, err))
 	}
 	s.probeUnknownRemote(remote)
+}
+
+// bindOutboundSessionIdentity maps a newly verified outbound session to the
+// peer record whose remembered control address is exactly remote. Without it
+// the stock client's reply profile arrives with id=="" and is dropped as
+// "unknown control" after a reconnect.
+func (s *Service) bindOutboundSessionIdentity(remote netip.AddrPort) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.byControl[remote] != "" {
+		return
+	}
+	for id, p := range s.peers {
+		if p != nil && p.control == remote {
+			s.byControl[remote] = id
+			return
+		}
+	}
 }
 
 func (s *Service) kickHandshake(id string, target netip.AddrPort) {
@@ -1060,6 +1231,11 @@ func (s *Service) receiveProfile(id string, remote netip.AddrPort, info wireProf
 		p.peer.Gender = "female"
 	}
 	p.peer.Status, p.peer.Online = info.Status, true
+	// A fresh profile confirms the peer answered our handshake; stop retrying.
+	if h := s.linkState[id]; h != nil {
+		h.retry = false
+		h.attempts = 0
+	}
 	if p.avatarRevision == 0 || p.avatar != info.UserFace {
 		p.avatar = info.UserFace
 		p.avatarRevision++
@@ -1176,6 +1352,10 @@ func (s *Service) lose(remote netip.AddrPort, failover bool) {
 		s.mu.Unlock()
 		return
 	}
+	// A healthy peer may still hold a second verified session. If one exists,
+	// move to it; otherwise the peer is offline. A dropped/timed-out session
+	// (failover=true) is re-dialled by the link sweeper; an explicit X_QUIT
+	// (failover=false) means the user really went offline, so do not retry.
 	if failover && s.enet != nil {
 		for other, owner := range s.verified {
 			if owner == id && other.Addr() == remote.Addr() && s.byControl[other] == id && s.enet.connected(other) {
@@ -1192,6 +1372,19 @@ func (s *Service) lose(remote netip.AddrPort, failover bool) {
 	p.peer.Online = false
 	stopReverseChannels(p)
 	p.ready = make(chan struct{})
+	if failover {
+		h := s.linkState[id]
+		if h == nil {
+			h = &linkHealth{}
+			s.linkState[id] = h
+		}
+		// Every new loss gets its own small retry budget.
+		h.retry = true
+		h.attempts = 0
+		h.lastDial = time.Time{}
+	} else if h := s.linkState[id]; h != nil {
+		h.retry = false
+	}
 	value := p.peer
 	s.mu.Unlock()
 	if s.cfg.Trace != nil {

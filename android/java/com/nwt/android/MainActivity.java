@@ -176,6 +176,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // The process may have been frozen in the background (Doze / App
+        // Standby). Probe and re-dial peers whose ENet session went stale
+        // while we were asleep instead of waiting for the next sweep tick.
+        if (NwtService.running) {
+            new Thread(() -> {
+                try {
+                    mobile.Mobile.kickLinkSweep();
+                } catch (Throwable ignored) {
+                }
+            }, "nwt-kick-sweep").start();
+        }
         reloadPeers();
         refreshUpdateBanner();
         maybeInstallPendingUpdate();

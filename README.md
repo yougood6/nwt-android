@@ -33,10 +33,10 @@
 推荐从 GitHub Releases 下载最新 APK，或本地构建后安装：
 
 ```powershell
-adb install -r android\dist\NwtAndroid-1.6.5.apk
+adb install -r android\dist\NwtAndroid-1.6.8.apk
 ```
 
-- 当前版本：`1.6.5`（`versionCode 12`）
+- 当前版本：`1.6.8`（`versionCode 15`）
 - `minSdk 24`（Android 7.0+），`targetSdk 35`
 - ABI：`arm64-v8a`、`armeabi-v7a`、`x86_64`
 - 首次启动填写昵称；手机和电脑需连接同一局域网，并在电脑上打开内网通
@@ -165,9 +165,9 @@ android\dist\NwtAndroid-<versionName>.apk
 - 群聊文字、群图片、群文件双向收发及文件哈希校验
 - 联系人部门树折叠/展开、底部导航、新消息置顶、未读角标
 - 局域网离线更新：`1.6.0 (versionCode 7)` → `1.6.1 (versionCode 8)` 发现、下载、系统安装器升级成功
-- 最新本地构建：`NwtAndroid-1.6.5.apk`
-  - 大小：36,002,752 字节
-  - SHA-256：`C66E947DDAB93206044A8798AFB42E82214118C9A860F0114CDC733DC0CFA962`
+- 最新本地构建：`NwtAndroid-1.6.8.apk`
+  - 大小：36,109,248 字节
+  - SHA-256：`DF8F30DEF4FC1586458663822F13A1230CE089C8F092AE3B4AF13C5237577311`
 
 ## 许可证与声明
 
