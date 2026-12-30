@@ -1121,6 +1121,10 @@ func (s *Service) onENetCommand(remote netip.AddrPort, kind uint32, plain []byte
 				notify(id, packetID)
 			}
 		}
+	case CmdOfflineCompleted:
+		if offlineType, err := ParseOfflineCompleted(plain); err == nil {
+			go s.ackOfflineCompleted(remote, offlineType)
+		}
 	case CmdSendFile:
 		offer, err := ParseSendFile(plain)
 		if err == nil && offer.TaskID != 0 &&
@@ -1693,6 +1697,13 @@ func (s *Service) SendTextRecall(ctx context.Context, peerID string, packetID ui
 func (s *Service) ackChatMessage(remote netip.AddrPort, packetID uint64) {
 	if err := s.enet.SendAppCommand(remote, CmdSendMsgAck, FormatSendMsgAck(packetID)); err != nil && s.cfg.Trace != nil {
 		s.cfg.Trace("send native message acknowledgement: " + err.Error())
+	}
+}
+
+func (s *Service) ackOfflineCompleted(remote netip.AddrPort, offlineType uint32) {
+	if err := s.enet.SendAppCommand(remote, CmdOfflineDelete, FormatOfflineDelete(offlineType)); err != nil &&
+		s.cfg.Trace != nil {
+		s.cfg.Trace("send native offline delete: " + err.Error())
 	}
 }
 

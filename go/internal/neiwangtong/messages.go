@@ -30,6 +30,8 @@ const (
 	CmdQuit             uint32 = 1017
 	CmdReady            uint32 = 1018
 	CmdFileReverseReq   uint32 = 1019
+	CmdOfflineCompleted uint32 = 1022
+	CmdOfflineDelete    uint32 = 1023
 )
 
 type XMLSendMsg struct {
@@ -47,6 +49,18 @@ type XMLSendMsgAck struct {
 	XMLName xml.Name `xml:"X_SEND_MSG_ACK"`
 	DocVer  string   `xml:"docver,attr"`
 	MsgID   uint64   `xml:"MSG_ID"`
+}
+
+type XMLOfflineCompleted struct {
+	XMLName xml.Name `xml:"X_OFFLINE_SEND_COMPLETED"`
+	DocVer  string   `xml:"docver,attr"`
+	Type    uint32   `xml:"TYPE"`
+}
+
+type XMLOfflineDelete struct {
+	XMLName xml.Name `xml:"X_OFFLINE_DELETE"`
+	DocVer  string   `xml:"docver,attr"`
+	Type    uint32   `xml:"TYPE"`
 }
 
 type MsgJSON struct {
@@ -326,6 +340,27 @@ func ParseSendMsgAck(data []byte) (uint64, error) {
 		return 0, err
 	}
 	return ack.MsgID, nil
+}
+
+func ParseOfflineCompleted(data []byte) (uint32, error) {
+	var completed XMLOfflineCompleted
+	if err := decodeNativeXML(data, "X_OFFLINE_SEND_COMPLETED", &completed); err != nil {
+		return 0, err
+	}
+	return completed.Type, nil
+}
+
+func FormatOfflineDelete(offlineType uint32) []byte {
+	return []byte(fmt.Sprintf(
+		`<X_OFFLINE_DELETE docver="1"><TYPE>%d</TYPE></X_OFFLINE_DELETE>`, offlineType))
+}
+
+func ParseOfflineDelete(data []byte) (uint32, error) {
+	var deleted XMLOfflineDelete
+	if err := decodeNativeXML(data, "X_OFFLINE_DELETE", &deleted); err != nil {
+		return 0, err
+	}
+	return deleted.Type, nil
 }
 
 func FormatSendReceipt(msgID uint64) []byte {

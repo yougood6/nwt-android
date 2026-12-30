@@ -730,10 +730,22 @@ final class Store {
         String localId = message.optString("localId", "");
         int partIndex = message.optInt("partIndex", 0);
         String senderPeerID = message.optString("senderPeerID", "");
+        String remoteMessageID = message.optString("remoteMessageID", "");
         if (!localId.isEmpty()) {
             for (int i = 0; i < array.length(); i++) {
                 JSONObject old = array.optJSONObject(i);
                 if (old != null && localId.equals(old.optString("localId", ""))) {
+                    return false;
+                }
+            }
+        }
+        if (!remoteMessageID.isEmpty() && "in".equals(direction)) {
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject old = array.optJSONObject(i);
+                if (old != null && "in".equals(old.optString("direction"))
+                        && remoteMessageID.equals(old.optString("remoteMessageID", ""))
+                        && old.optInt("partIndex", 0) == partIndex
+                        && senderPeerID.equals(old.optString("senderPeerID", ""))) {
                     return false;
                 }
             }

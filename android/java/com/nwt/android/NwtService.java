@@ -592,6 +592,7 @@ public class NwtService extends Service {
         JSONObject msg = baseMessage("in", "text");
         msg.put("packetID", ev.optLong("packetID", 0));
         msg.put("partIndex", ev.optInt("index", 0));
+        msg.put("remoteMessageID", ev.optString("id", ""));
         msg.put("groupID", groupID);
         msg.put("senderPeerID", senderPeerID);
         msg.put("senderName", senderName);
@@ -971,6 +972,7 @@ public class NwtService extends Service {
         JSONObject msg = baseMessage("in", "text");
         msg.put("packetID", ev.optLong("packetID", 0));
         msg.put("partIndex", ev.optInt("index", 0));
+        msg.put("remoteMessageID", ev.optString("id", ""));
         if ("recall".equals(kind)) {
             msg.put("kind", "system");
             msg.put("text", "对方撤回了一条消息");
@@ -997,6 +999,7 @@ public class NwtService extends Service {
         JSONObject msg = baseMessage("in", "image");
         msg.put("packetID", ev.optLong("packetID", 0));
         msg.put("partIndex", ev.optInt("index", 0));
+        msg.put("remoteMessageID", ev.optString("id", ""));
         msg.put("selector", ev.optLong("selector", 0));
         msg.put("text", "[图片]");
         msg.put("status", "receiving");

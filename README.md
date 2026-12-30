@@ -14,6 +14,7 @@
 - 支持一键清理离线用户并清理对应头像缓存（保留本机聊天记录）
 - 原生群聊：接受群邀请、同步成员，支持群文字、群图片、群文件收发
 - 群资料推送实时同步（群名、成员变更），单聊和群聊收到新消息自动滚动到底部
+- PC 离线消息补发完成后自动确认清理队列，并按消息 UUID 去重
 - 每个单聊/群聊会话最多保留并展示最近 200 条消息
 - 图片全屏查看与缩放，收到图片自动保存到相册 `Pictures/Nwt`
 - 文件自动导出到公共目录 `Download/Nwt`，支持调用系统应用打开
@@ -33,10 +34,10 @@
 推荐从 GitHub Releases 下载最新 APK，或本地构建后安装：
 
 ```powershell
-adb install -r android\dist\NwtAndroid-1.6.8.apk
+adb install -r android\dist\NwtAndroid-1.6.9.apk
 ```
 
-- 当前版本：`1.6.8`（`versionCode 15`）
+- 当前版本：`1.6.9`（`versionCode 16`）
 - `minSdk 24`（Android 7.0+），`targetSdk 35`
 - ABI：`arm64-v8a`、`armeabi-v7a`、`x86_64`
 - 首次启动填写昵称；手机和电脑需连接同一局域网，并在电脑上打开内网通
@@ -165,9 +166,9 @@ android\dist\NwtAndroid-<versionName>.apk
 - 群聊文字、群图片、群文件双向收发及文件哈希校验
 - 联系人部门树折叠/展开、底部导航、新消息置顶、未读角标
 - 局域网离线更新：`1.6.0 (versionCode 7)` → `1.6.1 (versionCode 8)` 发现、下载、系统安装器升级成功
-- 最新本地构建：`NwtAndroid-1.6.8.apk`
-  - 大小：36,109,248 字节
-  - SHA-256：`DF8F30DEF4FC1586458663822F13A1230CE089C8F092AE3B4AF13C5237577311`
+- 最新本地构建：`NwtAndroid-1.6.9.apk`
+  - 大小：36,129,728 字节
+  - SHA-256：`FF7FBCABE4E5E303C2AC5E7AE6E7B7390A0C534100FB3286FD63BE7F04C61B74`
 
 ## 许可证与声明
 

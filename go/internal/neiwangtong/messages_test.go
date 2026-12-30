@@ -193,3 +193,19 @@ func TestHandsharkUsesDefaultWhenGroupIsEmpty(t *testing.T) {
 		t.Fatalf("empty group must be exposed as Default, got %q", hs.Info.Group)
 	}
 }
+
+func TestOfflineCompletionReplyCodec(t *testing.T) {
+	completed := []byte(`<X_OFFLINE_SEND_COMPLETED docver="1"><TYPE>0</TYPE></X_OFFLINE_SEND_COMPLETED>`)
+	offlineType, err := ParseOfflineCompleted(completed)
+	if err != nil || offlineType != 0 {
+		t.Fatalf("ParseOfflineCompleted = (%d, %v), want (0, nil)", offlineType, err)
+	}
+	reply := FormatOfflineDelete(offlineType)
+	if string(reply) != `<X_OFFLINE_DELETE docver="1"><TYPE>0</TYPE></X_OFFLINE_DELETE>` {
+		t.Fatalf("unexpected offline delete packet: %s", reply)
+	}
+	parsed, err := ParseOfflineDelete(reply)
+	if err != nil || parsed != offlineType {
+		t.Fatalf("ParseOfflineDelete = (%d, %v), want %d", parsed, err, offlineType)
+	}
+}
