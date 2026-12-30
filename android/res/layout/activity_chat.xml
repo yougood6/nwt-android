@@ -3,32 +3,32 @@
     android:id="@+id/chatRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg"
+    android:background="@color/surface"
     android:orientation="vertical">
 
     <LinearLayout
         android:id="@+id/chatHeader"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@drawable/bg_chat_header_gradient"
+        android:background="@drawable/bg_chat_lake"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingLeft="10dp"
+        android:paddingLeft="6dp"
         android:paddingTop="10dp"
         android:paddingRight="12dp"
-        android:paddingBottom="12dp">
+        android:paddingBottom="32dp">
 
         <ImageView
             android:id="@+id/btnBack"
             android:layout_width="40dp"
             android:layout_height="40dp"
-            android:background="@drawable/bg_circle_glass"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
             android:clickable="true"
             android:contentDescription="返回"
             android:focusable="true"
             android:padding="8dp"
             android:src="@drawable/ic_back"
-            android:tint="#FFFFFF" />
+            android:tint="@color/text_primary" />
 
         <FrameLayout
             android:layout_width="42dp"
@@ -78,7 +78,7 @@
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
                 android:maxLines="1"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/text_primary"
                 android:textSize="17sp"
                 android:textStyle="bold" />
 
@@ -89,7 +89,7 @@
                 android:layout_marginTop="1dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="#D9FFFFFF"
+                android:textColor="@color/primary_dark"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -97,19 +97,22 @@
             android:id="@+id/btnNudge"
             android:layout_width="40dp"
             android:layout_height="40dp"
-            android:background="@drawable/bg_circle_glass"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
             android:clickable="true"
             android:contentDescription="窗口抖动"
             android:focusable="true"
             android:padding="9dp"
             android:src="@drawable/ic_nudge"
-            android:tint="#FFFFFF" />
+            android:tint="@color/text_primary" />
     </LinearLayout>
 
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1">
+        android:layout_weight="1"
+        android:layout_marginTop="-22dp"
+        android:background="@drawable/bg_chat_surface"
+        android:clipToOutline="true">
 
         <ListView
             android:id="@+id/listMessages"
@@ -169,12 +172,7 @@
         android:id="@+id/inputBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="10dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginRight="10dp"
-        android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_chat_input_bar"
-        android:elevation="6dp"
+        android:background="@color/surface"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:padding="6dp">
@@ -183,7 +181,7 @@
             android:id="@+id/btnAttach"
             android:layout_width="42dp"
             android:layout_height="42dp"
-            android:background="@drawable/bg_circle_soft"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
             android:clickable="true"
             android:contentDescription="发送文件"
             android:focusable="true"
@@ -195,8 +193,7 @@
             android:id="@+id/btnPickImage"
             android:layout_width="42dp"
             android:layout_height="42dp"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/bg_circle_soft"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
             android:clickable="true"
             android:contentDescription="发送图片"
             android:focusable="true"
@@ -211,15 +208,15 @@
             android:layout_marginLeft="4dp"
             android:layout_marginRight="4dp"
             android:layout_weight="1"
-            android:background="@null"
+            android:background="@drawable/bg_input"
             android:gravity="center_vertical"
             android:hint="发消息…"
             android:inputType="textMultiLine|textCapSentences"
             android:maxLines="4"
             android:minHeight="40dp"
-            android:paddingLeft="6dp"
+            android:paddingLeft="14dp"
             android:paddingTop="8dp"
-            android:paddingRight="6dp"
+            android:paddingRight="14dp"
             android:paddingBottom="8dp"
             android:textColor="@color/text_primary"
             android:textColorHint="@color/text_hint"

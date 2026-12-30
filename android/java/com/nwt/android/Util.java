@@ -14,13 +14,8 @@ import java.util.Date;
 import java.util.Locale;
 
 final class Util {
-    private static final int[][] AVATAR_COLORS = {
-            {0xFF6366F1, 0xFF8B5CF6},
-            {0xFF0EA5E9, 0xFF2563EB},
-            {0xFF10B981, 0xFF059669},
-            {0xFFF59E0B, 0xFFF97316},
-            {0xFFEC4899, 0xFFF43F5E},
-            {0xFF14B8A6, 0xFF0891B2}
+    private static final int[] AVATAR_COLORS = {
+            0xFF4C73A6, 0xFF477F82, 0xFF25856C, 0xFFB16B3D, 0xFFAE5C63, 0xFF78649B
     };
 
     private Util() {
@@ -35,6 +30,21 @@ final class Util {
             return "";
         }
         return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(millis));
+    }
+
+    static boolean sameDay(long first, long second) {
+        Calendar a = Calendar.getInstance();
+        Calendar b = Calendar.getInstance();
+        a.setTimeInMillis(first);
+        b.setTimeInMillis(second);
+        return a.get(Calendar.YEAR) == b.get(Calendar.YEAR)
+                && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR);
+    }
+
+    static String formatMessageTime(long millis) {
+        String date = formatConversationTime(millis);
+        String time = formatTime(millis);
+        return date.equals(time) ? "今天 " + time : date + " " + time;
     }
 
     static String formatConversationTime(long millis) {
@@ -192,8 +202,8 @@ final class Util {
 
     static GradientDrawable avatarDrawable(String seed) {
         int index = seed == null ? 0 : (seed.hashCode() & 0x7fffffff);
-        int[] colors = AVATAR_COLORS[index % AVATAR_COLORS.length];
-        GradientDrawable drawable = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(AVATAR_COLORS[index % AVATAR_COLORS.length]);
         drawable.setShape(GradientDrawable.OVAL);
         return drawable;
     }

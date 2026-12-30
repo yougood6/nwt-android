@@ -69,7 +69,9 @@ public class MainActivity extends Activity {
     private PeerAdapter groupAdapter;
     private ListView list;
     private int currentTab = TAB_CHATS;
-    private TextView statusText;
+    private TextView pageTitle;
+    private LinearLayout onlinePeers;
+    private View onlineSection;
     private TextView summaryText;
     private TextView meAvatar;
     private TextView updateBanner;
@@ -108,7 +110,11 @@ public class MainActivity extends Activity {
         store = Store.get(this);
         setContentView(R.layout.activity_main);
         EdgeToEdge.setup(this, findViewById(R.id.header), findViewById(R.id.root));
-        statusText = findViewById(R.id.statusText);
+        pageTitle = findViewById(R.id.pageTitle);
+        onlineSection = findViewById(R.id.onlineSection);
+        onlinePeers = findViewById(R.id.onlinePeers);
+        findViewById(R.id.showContacts).setOnClickListener(v -> selectTab(TAB_CONTACTS));
+        findViewById(R.id.quickAdd).setOnClickListener(v -> showAddDialog());
         summaryText = findViewById(R.id.summaryText);
         meAvatar = findViewById(R.id.btnMe);
         updateBanner = findViewById(R.id.updateBanner);
@@ -234,20 +240,24 @@ public class MainActivity extends Activity {
         tabGroups.setSelected(tab == TAB_GROUPS);
         contactsActions.setVisibility(tab == TAB_CONTACTS ? View.VISIBLE : View.GONE);
         boolean contactsTab = tab == TAB_CONTACTS;
+        findViewById(R.id.quickAdd).setVisibility(contactsTab ? View.GONE : View.VISIBLE);
         emptyRadar.setVisibility(contactsTab ? View.VISIBLE : View.GONE);
         emptyPills.setVisibility(contactsTab ? View.VISIBLE : View.GONE);
         if (tab == TAB_CHATS) {
-            sectionTitle.setText("聊天列表");
+            pageTitle.setText(R.string.app_name);
+            sectionTitle.setText("最近会话");
             emptyTitle.setText("暂无聊天消息");
-            emptySubtitle.setText("收到的新消息和最近会话会显示在这里，新消息排在最前面");
+            emptySubtitle.setText("选择联系人或群聊，开始聊天");
             list.setAdapter(chatAdapter);
         } else if (tab == TAB_CONTACTS) {
-            sectionTitle.setText("联系人");
+            pageTitle.setText("联系人");
+            sectionTitle.setText("组织架构");
             emptyTitle.setText("正在寻找局域网里的设备");
             emptySubtitle.setText("确保手机与电脑连接同一个 Wi-Fi，并在电脑上打开内网通");
             list.setAdapter(contactAdapter);
         } else {
-            sectionTitle.setText("群聊");
+            pageTitle.setText("群聊");
+            sectionTitle.setText("我的群聊");
             emptyTitle.setText("还没有加入群聊");
             emptySubtitle.setText("收到内网通群邀请并同步群成员后，会显示在这里");
             list.setAdapter(groupAdapter);
@@ -293,22 +303,18 @@ public class MainActivity extends Activity {
 
         JSONObject profile = store.loadProfile();
         String name = profile == null ? "" : profile.optString("name", "");
-        String dept = profile == null ? "" : profile.optString("department", "");
         meAvatar.setText(Util.initial(name));
+        meAvatar.setContentDescription("我的资料 · " + name);
+        int status = profile == null ? 0 : profile.optInt("status", 0);
+        findViewById(R.id.meStatus).setBackgroundResource(dotFor(NwtService.running, status));
         if (NwtService.running) {
-            String line = "在线 · " + name;
-            if (!dept.trim().isEmpty()) {
-                line += " · " + dept;
-            }
-            statusText.setText(line);
-            summaryText.setText(online > 0 ? "局域网内 " + online + " 台设备在线" : "正在扫描局域网设备…");
-        } else if (NwtService.lastError != null && !NwtService.lastError.isEmpty()) {
-            statusText.setText("连接失败");
-            summaryText.setText(NwtService.lastError);
+            summaryText.setText(online > 0 ? "局域网 · " + online + " 台设备在线" : "正在扫描局域网设备…");
+        } else if (!TextUtils.isEmpty(NwtService.lastError)) {
+            summaryText.setText("连接失败 · " + NwtService.lastError);
         } else {
-            statusText.setText("正在启动…");
             summaryText.setText("正在连接局域网服务");
         }
+        bindOnlinePeers(online);
         if (currentTab == TAB_CHATS) {
             peerCount.setText(chatItems.size() + " 个会话");
         } else if (currentTab == TAB_CONTACTS) {
@@ -316,6 +322,52 @@ public class MainActivity extends Activity {
         } else {
             peerCount.setText(groupItems.size() + " 个群聊");
         }
+    }
+
+    private void bindOnlinePeers(int online) {
+        boolean visible = currentTab == TAB_CHATS && online > 0
+                && getResources().getConfiguration().screenHeightDp >= 520;
+        onlineSection.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (!visible) {
+            return;
+        }
+        // Store.getPeerList() sorts online peers before offline peers.
+        int count = Math.min(online, 5);
+        if (onlinePeers.getChildCount() > count) {
+            onlinePeers.removeViews(count, onlinePeers.getChildCount() - count);
+        }
+        for (int i = 0; i < count; i++) {
+            JSONObject peer = contactItems.get(i);
+            View shortcut = onlinePeers.getChildAt(i);
+            if (shortcut == null) {
+                shortcut = getLayoutInflater().inflate(R.layout.item_online_peer, onlinePeers, false);
+                onlinePeers.addView(shortcut);
+            }
+            String name = peer.optString("name", "");
+            if (name.trim().isEmpty()) {
+                name = "内网通用户";
+            }
+            TextView label = shortcut.findViewById(R.id.quickName);
+            label.setText(name);
+            TextView avatar = shortcut.findViewById(R.id.quickAvatar);
+            avatar.setText(Util.initial(name));
+            avatar.setBackground(Util.avatarDrawable(name + peer.optString("id", "")));
+            bindAvatarImage(shortcut.findViewById(R.id.quickAvatarImage), peer, 44);
+            shortcut.findViewById(R.id.quickOnlineDot).setBackgroundResource(
+                    dotFor(true, peer.optInt("status", 0)));
+            shortcut.setOnClickListener(v -> openChat(peer));
+            shortcut.setOnLongClickListener(v -> {
+                showPeerMenu(peer);
+                return true;
+            });
+        }
+    }
+
+    private void bindAvatarImage(ImageView image, JSONObject peer, int sizeDp) {
+        String path = peer.optString("avatarPath", "");
+        boolean available = !peer.optBoolean("isGroup", false) && !path.isEmpty() && new File(path).exists();
+        image.setVisibility(available ? View.VISIBLE : View.GONE);
+        ImageLoader.load(available ? path : "", image, Util.dp(this, sizeDp));
     }
 
     private void openChat(JSONObject peer) {
@@ -598,7 +650,7 @@ public class MainActivity extends Activity {
     }
 
     private int dotFor(boolean online, int status) {
-        if (!online) {
+        if (!online || status == -1) {
             return R.drawable.dot_offline;
         }
         if (status == 1) {
@@ -736,6 +788,7 @@ public class MainActivity extends Activity {
         final Map<String, DeptNode> children = new LinkedHashMap<>();
         final List<JSONObject> peers = new ArrayList<>();
         int totalCount;
+        int onlineCount;
 
         DeptNode(String key, String name, int depth) {
             this.key = key;
@@ -805,8 +858,15 @@ public class MainActivity extends Activity {
 
     private static int computeDeptCount(DeptNode node) {
         int count = node.peers.size();
+        node.onlineCount = 0;
+        for (JSONObject peer : node.peers) {
+            if (peer.optBoolean("online", false)) {
+                node.onlineCount++;
+            }
+        }
         for (DeptNode child : node.children.values()) {
             count += computeDeptCount(child);
+            node.onlineCount += child.onlineCount;
         }
         node.totalCount = count;
         return count;
@@ -874,6 +934,7 @@ public class MainActivity extends Activity {
             header.put("name", node.name);
             header.put("depth", node.depth);
             header.put("count", node.totalCount);
+            header.put("onlineCount", node.onlineCount);
             header.put("collapsed", collapsedDepartments.contains(node.key));
             contactRows.add(header);
         } catch (JSONException ignored) {
@@ -972,16 +1033,9 @@ public class MainActivity extends Activity {
 
         avatar.setText(Util.initial(peerName));
         avatar.setBackground(Util.avatarDrawable(peerName + id));
-        String avatarPath = peer.optString("avatarPath", "");
-        if (!isGroup && !avatarPath.isEmpty() && new File(avatarPath).exists()) {
-            avatarImage.setVisibility(View.VISIBLE);
-            ImageLoader.load(avatarPath, avatarImage, Util.dp(MainActivity.this, 50));
-        } else {
-            avatarImage.setTag(null);
-            avatarImage.setImageDrawable(null);
-            avatarImage.setVisibility(View.GONE);
-        }
-        onlineDot.setBackgroundResource(isGroup ? R.drawable.dot_online : dotFor(online, status));
+        bindAvatarImage(avatarImage, peer, 44);
+        onlineDot.setVisibility(isGroup ? View.GONE : View.VISIBLE);
+        onlineDot.setBackgroundResource(dotFor(online, status));
         name.setText(peerName);
         if (unread > 0) {
             unreadBadge.setVisibility(View.VISIBLE);
@@ -989,9 +1043,9 @@ public class MainActivity extends Activity {
         } else {
             unreadBadge.setVisibility(View.GONE);
         }
-        state.setText(isGroup ? "群聊" : Util.statusLabel(online, status));
-        int stateColor = isGroup ? getColor(R.color.primary)
-                : Util.statusColor(MainActivity.this, online, status);
+        state.setVisibility(isGroup ? View.GONE : View.VISIBLE);
+        state.setText(Util.statusLabel(online, status));
+        int stateColor = Util.statusColor(MainActivity.this, online, status);
         state.setTextColor(stateColor);
         state.setBackground(Util.chipDrawable(MainActivity.this, stateColor));
 
@@ -1099,7 +1153,7 @@ public class MainActivity extends Activity {
                 TextView name = convertView.findViewById(R.id.deptName);
                 TextView count = convertView.findViewById(R.id.deptCount);
                 int depth = Math.max(0, row.optInt("depth", 0));
-                deptRow.setPadding(Util.dp(MainActivity.this, 14 + depth * 14),
+                deptRow.setPadding(Util.dp(MainActivity.this, 16 + Math.min(depth, 4) * 14),
                         Util.dp(MainActivity.this, 9),
                         Util.dp(MainActivity.this, 18),
                         Util.dp(MainActivity.this, 5));
@@ -1107,7 +1161,7 @@ public class MainActivity extends Activity {
                 arrow.setRotation(collapsed ? 0f : 90f);
                 name.setText(row.optString("name", "未分组"));
                 int total = row.optInt("count", 0);
-                count.setText(total > 0 ? total + " 人" : "");
+                count.setText(row.optInt("onlineCount", 0) + " / " + total + " 在线");
                 deptRow.setOnClickListener(v -> toggleDepartment(row.optString("key", "")));
                 return convertView;
             }
@@ -1115,7 +1169,7 @@ public class MainActivity extends Activity {
                 convertView = inflater.inflate(R.layout.item_peer, parent, false);
             }
             int depth = Math.max(0, row.optInt("depth", 0));
-            convertView.setPadding(Util.dp(MainActivity.this, 14 + depth * 14),
+            convertView.setPadding(Util.dp(MainActivity.this, 16 + Math.min(depth, 4) * 14),
                     Util.dp(MainActivity.this, 3),
                     Util.dp(MainActivity.this, 14),
                     Util.dp(MainActivity.this, 3));
@@ -1167,15 +1221,7 @@ public class MainActivity extends Activity {
 
             avatar.setText(Util.initial(name));
             avatar.setBackground(Util.avatarDrawable(name + conversationID));
-            String avatarPath = item.optString("avatarPath", "");
-            if (!isGroup && !avatarPath.isEmpty() && new File(avatarPath).exists()) {
-                avatarImage.setVisibility(View.VISIBLE);
-                ImageLoader.load(avatarPath, avatarImage, Util.dp(MainActivity.this, 52));
-            } else {
-                avatarImage.setTag(null);
-                avatarImage.setImageDrawable(null);
-                avatarImage.setVisibility(View.GONE);
-            }
+            bindAvatarImage(avatarImage, item, 48);
             if (isGroup) {
                 onlineDot.setVisibility(View.GONE);
             } else {

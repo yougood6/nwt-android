@@ -1,19 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="primary">#2563EB</color>
-    <color name="primary_dark">#1D4ED8</color>
-    <color name="accent">#06B6D4</color>
-    <color name="bg">#F3F6FB</color>
-    <color name="surface">#FFFFFF</color>
-    <color name="text_primary">#111827</color>
-    <color name="text_secondary">#6B7280</color>
-    <color name="text_hint">#9AA3B2</color>
-    <color name="divider">#E6EAF2</color>
-    <color name="online">#10B981</color>
-    <color name="offline">#9CA3AF</color>
-    <color name="busy">#F43F5E</color>
-    <color name="away">#F59E0B</color>
+    <color name="primary">#087967</color>
+    <color name="primary_dark">#10584F</color>
+    <color name="accent">#078673</color>
+    <color name="bg">#EDF4EF</color>
+    <color name="surface">#FDFDFB</color>
+    <color name="text_primary">#143431</color>
+    <color name="text_secondary">#516D67</color>
+    <color name="text_hint">#657B75</color>
+    <color name="divider">#E2EBE6</color>
+    <color name="online">#14976E</color>
+    <color name="offline">#82928C</color>
+    <color name="busy">#D84A44</color>
+    <color name="away">#C47B13</color>
     <color name="bubble_in">#FFFFFF</color>
-    <color name="bubble_out">#2563EB</color>
-    <color name="danger">#EF4444</color>
+    <color name="bubble_out">#C3EED9</color>
+    <color name="danger">#BB3830</color>
+    <color name="unread">#D95039</color>
 </resources>

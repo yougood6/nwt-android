@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Let the header content determine height, independent of the bitmap density. -->
+    <item android:width="0dp" android:height="0dp" android:gravity="fill">
+        <bitmap android:src="@drawable/lake_header" android:gravity="fill" android:filter="true" />
+    </item>
+    <item>
+        <shape>
+            <gradient android:angle="0" android:startColor="#F5DFF1DF"
+                android:centerColor="#D0DFF1DF" android:endColor="#00DFF1DF" />
+        </shape>
+    </item>
+</layer-list>

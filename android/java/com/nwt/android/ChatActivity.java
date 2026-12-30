@@ -8,9 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.res.ColorStateList;
 import android.database.Cursor;
-import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -230,7 +228,7 @@ public class ChatActivity extends Activity {
             peerAvatarImage.setTag(null);
             peerAvatarImage.setImageDrawable(null);
             peerAvatarImage.setVisibility(View.GONE);
-            peerOnlineDot.setBackgroundResource(R.drawable.dot_online);
+            peerOnlineDot.setVisibility(View.GONE);
             JSONArray members = group == null ? null : group.optJSONArray("members");
             int count = members == null ? 0 : members.length();
             peerStateView.setText(count > 0 ? "群聊 · " + count + " 人" : "内网通群聊");
@@ -812,18 +810,13 @@ public class ChatActivity extends Activity {
             LinearLayout row = convertView.findViewById(R.id.row);
             LinearLayout bubble = convertView.findViewById(R.id.bubble);
             FrameLayout avatarLeft = convertView.findViewById(R.id.avatarLeft);
-            FrameLayout avatarRight = convertView.findViewById(R.id.avatarRight);
             TextView avatarLeftInitial = convertView.findViewById(R.id.avatarLeftInitial);
-            TextView avatarRightInitial = convertView.findViewById(R.id.avatarRightInitial);
             ImageView avatarLeftImage = convertView.findViewById(R.id.avatarLeftImage);
-            ImageView avatarRightImage = convertView.findViewById(R.id.avatarRightImage);
             TextView senderName = convertView.findViewById(R.id.senderName);
             TextView msgText = convertView.findViewById(R.id.msgText);
             TextView meta = convertView.findViewById(R.id.meta);
             TextView systemText = convertView.findViewById(R.id.systemText);
             LinearLayout fileBox = convertView.findViewById(R.id.fileBox);
-            FrameLayout fileIconBox = convertView.findViewById(R.id.fileIconBox);
-            ImageView fileIcon = convertView.findViewById(R.id.fileIcon);
             TextView fileName = convertView.findViewById(R.id.fileName);
             TextView fileInfo = convertView.findViewById(R.id.fileInfo);
             ProgressBar fileProgress = convertView.findViewById(R.id.fileProgress);
@@ -831,13 +824,15 @@ public class ChatActivity extends Activity {
             FrameLayout imageFrame = convertView.findViewById(R.id.imageFrame);
             ImageView imageView = convertView.findViewById(R.id.imageView);
             TextView imageStatus = convertView.findViewById(R.id.imageStatus);
+            TextView timeView = convertView.findViewById(R.id.messageTime);
+            timeView.setVisibility(View.GONE);
+            meta.setVisibility(View.GONE);
             senderName.setVisibility(View.GONE);
 
             if ("nudge".equals(kind) || "system".equals(kind)) {
                 bubble.setVisibility(View.GONE);
                 systemText.setVisibility(View.VISIBLE);
                 hideAvatar(avatarLeft, avatarLeftImage);
-                hideAvatar(avatarRight, avatarRightImage);
                 row.setGravity(Gravity.CENTER_HORIZONTAL);
                 String label;
                 if ("nudge".equals(kind)) {
@@ -853,7 +848,6 @@ public class ChatActivity extends Activity {
                 bubble.setVisibility(View.GONE);
                 systemText.setVisibility(View.VISIBLE);
                 hideAvatar(avatarLeft, avatarLeftImage);
-                hideAvatar(avatarRight, avatarRightImage);
                 row.setGravity(Gravity.CENTER_HORIZONTAL);
                 String time = Util.formatTime(msg.optLong("time", 0));
                 systemText.setText(time.isEmpty()
@@ -862,19 +856,19 @@ public class ChatActivity extends Activity {
                 return convertView;
             }
 
+            long time = msg.optLong("time", 0);
+            long previous = position > 0 ? messages.get(position - 1).optLong("time", 0) : 0;
+            if (time > 0 && (previous <= 0 || time < previous || time - previous >= 5 * 60_000L
+                    || !Util.sameDay(time, previous))) {
+                timeView.setText(Util.formatMessageTime(time));
+                timeView.setVisibility(View.VISIBLE);
+            }
             bubble.setVisibility(View.VISIBLE);
             systemText.setVisibility(View.GONE);
             row.setGravity(out ? Gravity.END : Gravity.START);
             if (out) {
                 hideAvatar(avatarLeft, avatarLeftImage);
-                JSONObject profile = store.loadProfile();
-                String selfName = profile == null ? "" : profile.optString("name", "");
-                if (TextUtils.isEmpty(selfName)) {
-                    selfName = "我";
-                }
-                bindAvatar(avatarRight, avatarRightInitial, avatarRightImage, selfName, selfName, "");
             } else {
-                hideAvatar(avatarRight, avatarRightImage);
                 String senderDisplay = msg.optString("senderName", "");
                 String senderPeer = msg.optString("senderPeerID", "");
                 if (!isGroup) {
@@ -900,22 +894,10 @@ public class ChatActivity extends Activity {
                         senderDisplay, senderDisplay + senderPeer, senderAvatar);
             }
             bubble.setBackgroundResource(out ? R.drawable.bg_bubble_out : R.drawable.bg_bubble_in);
-            bubble.setElevation(Util.dp(ChatActivity.this, out ? 2 : 1));
-            int horizontalPad = Util.dp(ChatActivity.this, "image".equals(kind) ? 8 : 14);
-            bubble.setPadding(horizontalPad, Util.dp(ChatActivity.this, "image".equals(kind) ? 8 : 9),
-                    horizontalPad, Util.dp(ChatActivity.this, 7));
-            // The row is a horizontal LinearLayout. Android measures it left
-            // to right, so for an outgoing bubble it only knows about the
-            // avatar that comes AFTER it at the end: without an explicit cap
-            // the text wraps to the full row width and then the avatar pushes
-            // the whole bubble off the left edge (long sent messages get
-            // clipped). Cap the text to the width that is really left beside
-            // the avatar; incoming (avatar first) already measures fine.
-            int textWidth = bubbleTextMaxWidth();
-            msgText.setMaxWidth(textWidth);
-            senderName.setMaxWidth(textWidth);
-            msgText.setTextColor(out ? Color.WHITE : getColor(R.color.text_primary));
-            meta.setTextColor(out ? Color.parseColor("#D9FFFFFF") : getColor(R.color.text_hint));
+            boolean image = "image".equals(kind);
+            int horizontalPad = Util.dp(ChatActivity.this, image ? 5 : 14);
+            int verticalPad = Util.dp(ChatActivity.this, image ? 5 : 10);
+            bubble.setPadding(horizontalPad, verticalPad, horizontalPad, verticalPad);
             if (isGroup && !out) {
                 String sender = msg.optString("senderName", "");
                 if (TextUtils.isEmpty(sender)) {
@@ -923,7 +905,6 @@ public class ChatActivity extends Activity {
                 }
                 if (!TextUtils.isEmpty(sender)) {
                     senderName.setText(sender);
-                    senderName.setTextColor(out ? Color.WHITE : getColor(R.color.primary));
                     senderName.setVisibility(View.VISIBLE);
                 }
             }
@@ -961,12 +942,8 @@ public class ChatActivity extends Activity {
                 } else {
                     imageStatus.setVisibility(View.VISIBLE);
                     imageStatus.setText(statusText);
-                    if (out) {
-                        imageStatus.setTextColor(Color.parseColor("#E6FFFFFF"));
-                    } else {
-                        imageStatus.setTextColor("failed".equals(status)
-                                ? getColor(R.color.danger) : getColor(R.color.text_secondary));
-                    }
+                    imageStatus.setTextColor(getColor("failed".equals(status)
+                            ? R.color.danger : R.color.text_secondary));
                 }
             } else if ("file".equals(kind)) {
                 msgText.setVisibility(View.GONE);
@@ -974,11 +951,8 @@ public class ChatActivity extends Activity {
                 imageView.setTag(null);
                 imageView.setImageDrawable(null);
                 fileBox.setVisibility(View.VISIBLE);
-                fileBox.setBackgroundResource(out ? R.drawable.bg_file_inner_glass : R.drawable.bg_file_inner_light);
-                fileIconBox.setBackgroundResource(out ? R.drawable.bg_file_icon_out : R.drawable.bg_file_icon_in);
-                fileIcon.setImageTintList(ColorStateList.valueOf(out ? Color.WHITE : getColor(R.color.primary)));
-                fileName.setTextColor(out ? Color.WHITE : getColor(R.color.text_primary));
-                fileInfo.setTextColor(out ? Color.parseColor("#D9FFFFFF") : getColor(R.color.text_secondary));
+                fileInfo.setTextColor(getColor("failed".equals(msg.optString("status"))
+                        ? R.color.danger : R.color.text_secondary));
                 fileName.setText(msg.optString("fileName", "file"));
                 fileInfo.setText(fileStatusText(msg));
                 boolean receiving = "receiving".equals(msg.optString("status", ""));
@@ -988,8 +962,6 @@ public class ChatActivity extends Activity {
                 fileProgress.setVisibility(receiving ? View.VISIBLE : View.GONE);
                 if (receiving) {
                     fileProgress.setProgress(percent);
-                    fileProgress.setProgressTintList(ColorStateList.valueOf(
-                            out ? Color.WHITE : getColor(R.color.primary)));
                 }
             } else {
                 msgText.setVisibility(View.VISIBLE);
@@ -1000,32 +972,19 @@ public class ChatActivity extends Activity {
                 msgText.setText(msg.optString("text", ""));
             }
 
-            StringBuilder metaText = new StringBuilder(Util.formatTime(msg.optLong("time", 0)));
-            if (out && !"file".equals(kind)) {
-                String label = deliveryLabel(msg.optString("status", ""));
-                if (!label.isEmpty()) {
-                    metaText.append(" · ").append(label);
-                }
-            }
+            String status = msg.optString("status", "");
+            String label = out && !"file".equals(kind) ? deliveryLabel(status) : "";
             if (msg.optBoolean("offline", false)) {
-                metaText.append(" · 离线补发");
+                label = Util.joinNonEmpty(" · ", label, "离线补发");
             }
-            meta.setText(metaText.toString());
+            if (!label.isEmpty()) {
+                meta.setText(label);
+                meta.setGravity(out ? Gravity.END : Gravity.START);
+                meta.setTextColor(getColor("failed".equals(status) ? R.color.danger : R.color.text_secondary));
+                meta.setVisibility(View.VISIBLE);
+            }
             return convertView;
         }
-    }
-
-    /**
-     * Maximum width available to the text inside a message bubble. Row =
-     * list content width - avatar (36dp + 8dp margin) - bubble horizontal
-     * padding (14dp each side) - a small safety margin.
-     */
-    private int bubbleTextMaxWidth() {
-        int width = list.getWidth() > 0 ? list.getWidth()
-                : getResources().getDisplayMetrics().widthPixels;
-        width -= list.getPaddingLeft() + list.getPaddingRight();
-        width -= Util.dp(this, 36 + 8 + 14 * 2 + 4);
-        return Math.max(Util.dp(this, 96), width);
     }
 
     private void bindAvatar(FrameLayout box, TextView initial, ImageView image,

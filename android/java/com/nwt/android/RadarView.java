@@ -71,7 +71,7 @@ public class RadarView extends View {
 
         paint.setStyle(Paint.Style.FILL);
         paint.setShader(new LinearGradient(0f, 0f, width, height,
-                0xFF2563EB, 0xFF0EA5E9, Shader.TileMode.CLAMP));
+                getContext().getColor(R.color.primary), getContext().getColor(R.color.accent), Shader.TileMode.CLAMP));
         canvas.drawRoundRect(0f, 0f, width, height, corner, corner, paint);
         paint.setShader(null);
 
