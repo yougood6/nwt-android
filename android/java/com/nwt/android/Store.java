@@ -98,7 +98,7 @@ final class Store {
             cfg.put("discoveryPort", 9011);
             cfg.put("controlPort", 9012);
             cfg.put("transferPort", 9013);
-            cfg.put("directReceive", true);
+            cfg.put("directReceive", false);
             cfg.put("disableBroadcast", false);
             JSONObject groups = groupMap();
             JSONArray savedGroups = new JSONArray();
@@ -716,7 +716,10 @@ final class Store {
     }
 
     private synchronized void writeMessages(String peerId, JSONArray array) {
-        File file = chatFile(peerId);
+        writeMessagesFile(chatFile(peerId), array);
+    }
+
+    private synchronized void writeMessagesFile(File file, JSONArray array) {
         try (FileOutputStream out = new FileOutputStream(file)) {
             out.write(array.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IOException ignored) {
@@ -768,6 +771,79 @@ final class Store {
         writeMessages(peerId, array);
         touchConversation(peerId, System.currentTimeMillis());
         return true;
+    }
+
+    synchronized boolean upsertIncomingFileOffer(String peerId, JSONObject message) {
+        JSONArray array = readMessages(peerId);
+        long taskId = message.optLong("taskID", 0);
+        long fileId = message.optLong("fileID", 0);
+        for (int i = array.length() - 1; i >= 0; i--) {
+            JSONObject old = array.optJSONObject(i);
+            if (old == null || !"in".equals(old.optString("direction", ""))
+                    || !"file".equals(old.optString("kind", ""))) {
+                continue;
+            }
+            boolean sameTask = taskId > 0 && old.optLong("taskID", 0) == taskId;
+            boolean sameFile = fileId > 0 && old.optLong("fileID", 0) == fileId;
+            if (!sameTask && !sameFile) {
+                continue;
+            }
+            String status = old.optString("status", "");
+            if ("done".equals(status) || "receiving".equals(status) || "finalizing".equals(status)) {
+                return false;
+            }
+            merge(old, message);
+            writeMessages(peerId, array);
+            return false;
+        }
+        return addMessage(peerId, message);
+    }
+
+    synchronized int resetInterruptedFileDownloads() {
+        File[] files = context.getFilesDir().listFiles();
+        if (files == null) {
+            return 0;
+        }
+        int changedFiles = 0;
+        for (File file : files) {
+            String name = file.getName();
+            if (!name.startsWith("chat_") || !name.endsWith(".json")) {
+                continue;
+            }
+            try (FileInputStream in = new FileInputStream(file)) {
+                byte[] data = new byte[(int) file.length()];
+                int read = 0;
+                while (read < data.length) {
+                    int n = in.read(data, read, data.length - read);
+                    if (n < 0) {
+                        break;
+                    }
+                    read += n;
+                }
+                JSONArray array = new JSONArray(new String(data, 0, read, StandardCharsets.UTF_8));
+                boolean changed = false;
+                for (int i = 0; i < array.length(); i++) {
+                    JSONObject message = array.optJSONObject(i);
+                    if (message == null || !"in".equals(message.optString("direction", ""))
+                            || !"file".equals(message.optString("kind", ""))) {
+                        continue;
+                    }
+                    String status = message.optString("status", "");
+                    if ("receiving".equals(status) || "finalizing".equals(status)) {
+                        message.put("status", "pending");
+                        message.put("progressDone", 0);
+                        message.put("error", "");
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    writeMessagesFile(file, array);
+                    changedFiles++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return changedFiles;
     }
 
     synchronized List<JSONObject> getMessages(String peerId) {

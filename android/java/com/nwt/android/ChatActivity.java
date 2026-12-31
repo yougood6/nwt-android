@@ -554,43 +554,43 @@ public class ChatActivity extends Activity {
         if ("file".equals(kind)) {
             String path = msg.optString("filePath", "");
             String publicUri = msg.optString("publicUri", "");
+            String exportedPath = msg.optString("exportedPath", "");
             String savedLocation = msg.optString("savedLocation", "");
             String exportError = msg.optString("exportError", "");
             String status = msg.optString("status", "");
-            long done = msg.optLong("progressDone", 0);
-            long total = msg.optLong("progressTotal", msg.optLong("fileSize", 0));
             String fileNameText = msg.optString("fileName", "file");
             StringBuilder message = new StringBuilder();
             message.append("文件名：").append(fileNameText).append('\n');
             message.append("大小：").append(Util.formatSize(msg.optLong("fileSize", 0))).append('\n');
-            message.append("状态：").append(status);
-            if (total > 0 && "receiving".equals(status)) {
-                message.append(' ').append(Math.min(100, done * 100 / total)).append("%（")
-                        .append(Util.formatSize(done)).append("）");
-            }
-            String error = msg.optString("error", "");
-            if (!error.isEmpty()) {
-                message.append('\n').append("错误：").append(error);
+            String statusText = fileStatusText(msg);
+            if (!statusText.isEmpty()) {
+                message.append("状态：").append(statusText);
             }
             if (!exportError.isEmpty()) {
                 message.append('\n').append("导出失败：").append(exportError);
             }
             if (!savedLocation.isEmpty()) {
                 message.append('\n').append("保存位置：").append(savedLocation);
-            } else if (!path.isEmpty()) {
+            } else if (!exportedPath.isEmpty() && new File(exportedPath).isFile()) {
+                message.append('\n').append("保存位置：").append(exportedPath);
+            } else if (!path.isEmpty() && new File(path).isFile()) {
                 message.append('\n').append("保存位置：").append(path);
             }
             AlertDialog.Builder builder = new AlertDialog.Builder(this)
                     .setTitle("文件")
                     .setMessage(message.toString());
             boolean out = "out".equals(msg.optString("direction", ""));
-            String exported = msg.optString("exportedPath", "");
-            boolean exportedExists = !exported.isEmpty() && new File(exported).isFile();
+            boolean exportedExists = !exportedPath.isEmpty() && new File(exportedPath).isFile();
             boolean hasPublicFile = !publicUri.isEmpty() || exportedExists;
-            if ("done".equals(status) && hasPublicFile) {
+            boolean failed = "error".equals(status) || "failed".equals(status);
+            if (!out && ("pending".equals(status) || failed)) {
+                builder.setPositiveButton(failed ? "重试下载" : "下载",
+                        (dialog, which) -> startFileDownload(msg));
+                builder.setNegativeButton("关闭", null);
+            } else if ("done".equals(status) && hasPublicFile) {
                 String openUri = publicUri;
                 if (openUri.isEmpty()) {
-                    openUri = new Uri.Builder().scheme("file").path(exported).build().toString();
+                    openUri = new Uri.Builder().scheme("file").path(exportedPath).build().toString();
                 }
                 final String openTarget = openUri;
                 builder.setPositiveButton("打开文件", (dialog, which) ->
@@ -639,7 +639,7 @@ public class ChatActivity extends Activity {
             return;
         }
         Toast.makeText(this, "正在导出到下载目录…", Toast.LENGTH_SHORT).show();
-        final String conversation = isGroup ? groupID : peerID;
+        final String conversation = isGroup ? "group:" + groupID : peerID;
         final String folder = isGroup ? groupDisplayName() : singleDisplayName();
         new Thread(() -> {
             try {
@@ -661,6 +661,9 @@ public class ChatActivity extends Activity {
                     store.updateByTaskId(conversation, taskID, patch);
                 } else if (!localId.isEmpty()) {
                     store.updateByLocalId(conversation, localId, patch);
+                }
+                if (result.ok()) {
+                    NwtService.deleteStagingFile(getApplicationContext(), path);
                 }
                 final String uri = result.uri;
                 final String location = result.location;
@@ -722,6 +725,33 @@ public class ChatActivity extends Activity {
         }
     }
 
+    private void startFileDownload(final JSONObject msg) {
+        if (msg == null) {
+            return;
+        }
+        String status = msg.optString("status", "");
+        if ("receiving".equals(status) || "finalizing".equals(status)) {
+            return;
+        }
+        Intent intent = new Intent(this, NwtService.class)
+                .setAction(NwtService.ACTION_DOWNLOAD_FILE)
+                .putExtra("name", msg.optString("fileName", "file"))
+                .putExtra("size", msg.optLong("fileSize", 0));
+        if (isGroup) {
+            intent.putExtra("groupID", groupID)
+                    .putExtra("senderPeerID", msg.optString("senderPeerID", ""))
+                    .putExtra("fileRef", msg.optString("fileRef", ""))
+                    .putExtra("packetID", msg.optLong("packetID", 0))
+                    .putExtra("partIndex", msg.optInt("partIndex", 0));
+        } else {
+            intent.putExtra("peerID", peerID)
+                    .putExtra("taskID", msg.optLong("taskID", 0))
+                    .putExtra("fileID", msg.optLong("fileID", 0));
+        }
+        sendAction(intent);
+        Toast.makeText(this, "开始下载…", Toast.LENGTH_SHORT).show();
+    }
+
     private String fileStatusText(JSONObject msg) {
         String status = msg.optString("status", "");
         boolean out = "out".equals(msg.optString("direction", ""));
@@ -730,27 +760,31 @@ public class ChatActivity extends Activity {
         long done = msg.optLong("progressDone", 0);
         long total = msg.optLong("progressTotal", size);
         switch (status) {
+            case "pending":
+                return out ? Util.formatSize(size) : "点击下载 · " + Util.formatSize(size);
             case "receiving": {
                 int percent = total > 0 ? (int) Math.min(100, done * 100 / total) : 0;
-                return "正在接收 " + percent + "% · " + Util.formatSize(done) + " / " + Util.formatSize(total);
+                return "正在下载 " + percent + "% · " + Util.formatSize(done) + " / " + Util.formatSize(total);
             }
             case "done":
                 if (out) {
                     return "对方已接收";
                 }
                 boolean exported = !msg.optString("publicUri", "").isEmpty()
-                        || !msg.optString("exportedPath", "").isEmpty()
-                        && new File(msg.optString("exportedPath", "")).isFile();
+                        || (!msg.optString("exportedPath", "").isEmpty()
+                        && new File(msg.optString("exportedPath", "")).isFile());
                 if (exported) {
-                    return "已接收并保存 · 点击打开";
+                    return "已下载并保存 · 点击打开";
                 }
                 if (!msg.optString("exportError", "").isEmpty()) {
-                    return "已接收，但保存到下载目录失败 · 点击查看";
+                    return "已下载，但保存到下载目录失败 · 点击查看";
                 }
-                return "已接收并保存 · 点击查看位置";
+                return "已下载 · 点击查看";
             case "error":
-                return ("error".equals(status) && out ? "发送失败：" : "接收失败：")
-                        + msg.optString("error", "未知错误");
+                if (out) {
+                    return "发送失败：" + msg.optString("error", "未知错误");
+                }
+                return "下载失败：" + msg.optString("error", "未知错误") + " · 点击重试";
             case "finalizing":
                 return "正在保存到下载目录…";
             case "sending":
@@ -758,7 +792,10 @@ public class ChatActivity extends Activity {
             case "sent":
                 return group ? "已发送到群聊" : "已发送，等待对方接收";
             case "failed":
-                return "发送失败：" + msg.optString("error", "未知错误");
+                if (out) {
+                    return "发送失败：" + msg.optString("error", "未知错误");
+                }
+                return "下载失败：" + msg.optString("error", "未知错误") + " · 点击重试";
             default:
                 return Util.formatSize(size) + " · " + status;
         }
@@ -951,8 +988,11 @@ public class ChatActivity extends Activity {
                 imageView.setTag(null);
                 imageView.setImageDrawable(null);
                 fileBox.setVisibility(View.VISIBLE);
-                fileInfo.setTextColor(getColor("failed".equals(msg.optString("status"))
-                        ? R.color.danger : R.color.text_secondary));
+                String fileStatus = msg.optString("status", "");
+                int fileColor = "failed".equals(fileStatus) || "error".equals(fileStatus)
+                        ? R.color.danger
+                        : ("pending".equals(fileStatus) ? R.color.primary : R.color.text_secondary);
+                fileInfo.setTextColor(getColor(fileColor));
                 fileName.setText(msg.optString("fileName", "file"));
                 fileInfo.setText(fileStatusText(msg));
                 boolean receiving = "receiving".equals(msg.optString("status", ""));

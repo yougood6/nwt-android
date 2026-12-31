@@ -34,7 +34,7 @@ import (
 	"goim/internal/neiwangtong"
 )
 
-const Version = "1.6.9"
+const Version = "1.6.10"
 
 type startConfig struct {
 	ID               string        `json:"id"`
@@ -117,7 +117,7 @@ var (
 
 	acceptedMu     sync.Mutex
 	accepted       = map[string]bool{}
-	acceptedFiles  = map[string]bool{}
+	downloads      = map[string]bool{}
 	groupFilesSeen = map[string]bool{}
 	downloadMu     sync.Mutex
 	reserved       = map[string]bool{}
@@ -464,24 +464,19 @@ func Start(configJSON string) error {
 				emit(map[string]any{"type": "nudge", "peerID": peerID, "flashType": flashType})
 			},
 			Files: func(peerID string, offer neiwangtong.XMLSendFile) {
-				fileKey := fmt.Sprintf("%s|%d|%d", peerID, offer.FileID, offer.Size)
 				acceptKey := fmt.Sprintf("%s|%d", peerID, offer.TaskID)
 				acceptedMu.Lock()
-				if accepted[acceptKey] || acceptedFiles[fileKey] {
+				if accepted[acceptKey] {
 					acceptedMu.Unlock()
 					return
 				}
 				accepted[acceptKey] = true
-				acceptedFiles[fileKey] = true
 				acceptedMu.Unlock()
-				conversation := strings.ToLower(strings.TrimSpace(peerID))
-				dest := reserveDownloadPath(folderName(peerDisplayNames()[conversation]), offer.Name)
 				emit(map[string]any{
 					"type": "fileOffer", "peerID": peerID,
 					"taskID": offer.TaskID, "fileID": offer.FileID,
-					"name": offer.Name, "size": offer.Size, "path": dest,
+					"name": offer.Name, "size": offer.Size,
 				})
-				go acceptIncoming(peerID, offer, dest, fileKey)
 			},
 			FileCancelled: func(peerID string, taskID uint64) {
 				emit(map[string]any{"type": "fileCancelled", "peerID": peerID, "taskID": taskID})
@@ -652,7 +647,7 @@ func Start(configJSON string) error {
 							ev := copyEvent(base)
 							ev["kind"] = "unsupported"
 							ev["index"] = index
-							ev["text"] = "[收到群文件夹，暂不支持自动接收]"
+							ev["text"] = "[收到群文件夹，暂不支持下载]"
 							emit(ev)
 							emitted = true
 							index++
@@ -672,21 +667,14 @@ func Start(configJSON string) error {
 							index++
 							continue
 						}
-						conversation := "group:" + strings.ToLower(strings.TrimSpace(message.GroupID))
-						dest := reserveDownloadPath(folderName(peerDisplayNames()[conversation]), ref.Name)
 						ev := copyEvent(base)
 						ev["kind"] = "file"
 						ev["index"] = index
 						ev["name"] = ref.Name
 						ev["size"] = ref.Size
-						ev["path"] = dest
 						ev["fileRef"] = ref.ID
 						emit(ev)
 						emitted = true
-						if client := current.Load(); client != nil {
-							go acceptIncomingGroupFile(client, peerID, message.GroupID, ref,
-								message.Message.PacketID, index, dest)
-						}
 						index++
 						continue
 					}
@@ -724,21 +712,109 @@ func Start(configJSON string) error {
 	return nil
 }
 
-func acceptIncoming(peerID string, offer neiwangtong.XMLSendFile, dest, fileKey string) {
-	defer func() {
-		acceptedMu.Lock()
-		delete(acceptedFiles, fileKey)
-		acceptedMu.Unlock()
-	}()
+// DownloadFile downloads an offered single-chat file into the app's staging
+// directory. Android exports the completed file to the public Download folder.
+func DownloadFile(peerID string, taskID, fileID, size int64, name string) error {
 	svc := current.Load()
 	if svc == nil {
-		emitError("服务未启动，无法接收文件")
-		return
+		return errors.New("服务未启动，无法接收文件")
 	}
+	peerID = strings.TrimSpace(peerID)
+	if peerID == "" || taskID <= 0 || fileID <= 0 || size < 0 {
+		return errors.New("内网通文件参数无效")
+	}
+	displayName := strings.TrimSpace(name)
+	if displayName == "" {
+		displayName = "file"
+	}
+	key := fmt.Sprintf("file|%s|%d", strings.ToLower(peerID), taskID)
+	acceptedMu.Lock()
+	if downloads[key] {
+		acceptedMu.Unlock()
+		return nil
+	}
+	downloads[key] = true
+	acceptedMu.Unlock()
+
+	conversation := strings.ToLower(peerID)
+	dest := reserveDownloadPath(folderName(peerDisplayNames()[conversation]), displayName)
+	offer := neiwangtong.XMLSendFile{
+		TaskID: uint64(taskID), FileID: uint64(fileID), Size: size, Name: displayName,
+	}
+	go func() {
+		defer func() {
+			acceptedMu.Lock()
+			delete(downloads, key)
+			acceptedMu.Unlock()
+			releaseDownloadPath(dest)
+		}()
+		acceptIncoming(svc, peerID, offer, dest)
+	}()
+	return nil
+}
+
+// DownloadGroupFile requests and downloads a group file reference on demand.
+func DownloadGroupFile(groupID, senderPeerID, fileRef, name string, size, packetID, index int64) error {
+	svc := current.Load()
+	if svc == nil {
+		return errors.New("服务未启动，无法接收群文件")
+	}
+	groupID = strings.ToLower(strings.TrimSpace(groupID))
+	senderPeerID = strings.ToLower(strings.TrimSpace(senderPeerID))
+	fileRef = strings.ToLower(strings.TrimSpace(fileRef))
+	if groupID == "" || senderPeerID == "" || fileRef == "" || size < 0 || packetID <= 0 ||
+		index < 0 || uint64(index) > uint64(^uint(0)>>1) {
+		return errors.New("内网通群文件参数无效")
+	}
+	displayName := strings.TrimSpace(name)
+	if displayName == "" {
+		displayName = "file"
+	}
+	key := fmt.Sprintf("group|%s|%s|%d|%d|%s",
+		groupID, senderPeerID, packetID, index, fileRef)
+	acceptedMu.Lock()
+	if downloads[key] {
+		acceptedMu.Unlock()
+		return nil
+	}
+	downloads[key] = true
+	acceptedMu.Unlock()
+
+	ref := neiwangtong.GroupFileRef{
+		ID: fileRef, Name: sanitizeFileName(displayName), Size: size,
+	}
+	conversation := "group:" + groupID
+	dest := reserveDownloadPath(folderName(peerDisplayNames()[conversation]), displayName)
+	go func() {
+		defer func() {
+			acceptedMu.Lock()
+			delete(downloads, key)
+			acceptedMu.Unlock()
+			releaseDownloadPath(dest)
+		}()
+		acceptIncomingGroupFile(svc, senderPeerID, groupID, ref, uint64(packetID), int(index), dest)
+	}()
+	return nil
+}
+
+func acceptIncoming(svc *neiwangtong.Service, peerID string,
+	offer neiwangtong.XMLSendFile, dest string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 	defer cancel()
-	err := svc.AcceptFile(ctx, peerID, offer.TaskID, offer.FileID, offer.Size, dest, nil)
+	var lastProgress time.Time
+	progress := func(done int64) {
+		if done != offer.Size && time.Since(lastProgress) < 150*time.Millisecond {
+			return
+		}
+		lastProgress = time.Now()
+		emit(map[string]any{
+			"type": "fileProgress", "peerID": peerID, "taskID": offer.TaskID,
+			"done": done, "total": offer.Size, "complete": false,
+		})
+	}
+	err := svc.AcceptFile(ctx, peerID, offer.TaskID, offer.FileID, offer.Size, dest, progress)
 	if err != nil {
+		_ = os.Remove(dest)
 		emit(map[string]any{
 			"type": "fileProgress", "peerID": peerID, "taskID": offer.TaskID,
 			"done": int64(0), "total": offer.Size, "complete": true, "error": err.Error(),
@@ -746,6 +822,7 @@ func acceptIncoming(peerID string, offer neiwangtong.XMLSendFile, dest, fileKey 
 		return
 	}
 	if info, statErr := os.Stat(dest); statErr != nil || info.Size() != offer.Size {
+		_ = os.Remove(dest)
 		emit(map[string]any{
 			"type": "fileProgress", "peerID": peerID, "taskID": offer.TaskID,
 			"done": int64(0), "total": offer.Size, "complete": true, "error": "文件大小校验失败",
@@ -811,6 +888,15 @@ func acceptIncomingGroupFile(svc *neiwangtong.Service, senderPeerID, groupID str
 		"packetID": packetID, "index": index, "name": ref.Name,
 		"size": ref.Size, "path": dest,
 	})
+}
+
+func releaseDownloadPath(path string) {
+	if path == "" {
+		return
+	}
+	downloadMu.Lock()
+	delete(reserved, path)
+	downloadMu.Unlock()
 }
 
 func sanitizeFileName(name string) string {
